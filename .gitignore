@@ -6,10 +6,8 @@ __pycache__/
 .venv/
 env/
 venv/
-.idea/
 .vscode/
 .env
 .env.*
-.junie/
 .pytest_cache/
 .DS_Store
