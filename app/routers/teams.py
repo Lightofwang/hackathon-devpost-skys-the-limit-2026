@@ -96,11 +96,68 @@ def list_champions(role: Optional[str] = Query(None, description="Filter by role
     conn = get_connection()
     try:
         cur = conn.cursor()
+        cur.execute("SELECT id, name FROM champions")
+        champ_names = {row["id"]: row["name"] for row in cur.fetchall()}
+
+        cur.execute("SELECT champion_a, champion_b, winrate, synergy, counter FROM matchups")
+        matchup_stats: dict[str, dict] = {}
+        for row in cur.fetchall():
+            ca = row["champion_a"]
+            cb = row["champion_b"]
+            entry = matchup_stats.setdefault(ca, {
+                "wr_sum": 0.0,
+                "count": 0,
+                "best_syn": None,
+                "best_cnt": None,
+                "worst_cnt": None,
+            })
+            entry["wr_sum"] += row["winrate"]
+            entry["count"] += 1
+            if entry["best_syn"] is None or row["synergy"] > entry["best_syn"]["synergy"]:
+                entry["best_syn"] = {
+                    "champion_id": cb,
+                    "champion_name": champ_names.get(cb, cb),
+                    "synergy": row["synergy"],
+                }
+            if entry["best_cnt"] is None or row["counter"] > entry["best_cnt"]["counter"]:
+                entry["best_cnt"] = {
+                    "champion_id": cb,
+                    "champion_name": champ_names.get(cb, cb),
+                    "counter": row["counter"],
+                }
+            if entry["worst_cnt"] is None or row["counter"] < entry["worst_cnt"]["counter"]:
+                entry["worst_cnt"] = {
+                    "champion_id": cb,
+                    "champion_name": champ_names.get(cb, cb),
+                    "counter": row["counter"],
+                }
+
         if role:
             cur.execute("SELECT * FROM champions WHERE role = ? ORDER BY win_rate DESC", (role.upper(),))
         else:
             cur.execute("SELECT * FROM champions ORDER BY role, win_rate DESC")
         rows = cur.fetchall()
-        return [row_to_dict(r) for r in rows]
+        results = []
+        for r in rows:
+            champ = row_to_dict(r)
+            stats = matchup_stats.get(champ["id"])
+            if stats and stats["count"] > 0:
+                champ["matchup_summary"] = {
+                    "pair_count": stats["count"],
+                    "avg_matchup_winrate": round(stats["wr_sum"] / stats["count"], 3),
+                    "best_synergy": stats["best_syn"],
+                    "best_counter": stats["best_cnt"],
+                    "hardest_counter": stats["worst_cnt"],
+                }
+            else:
+                champ["matchup_summary"] = {
+                    "pair_count": 0,
+                    "avg_matchup_winrate": champ["win_rate"],
+                    "best_synergy": None,
+                    "best_counter": None,
+                    "hardest_counter": None,
+                }
+            results.append(champ)
+        return results
     finally:
         conn.close()

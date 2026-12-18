@@ -24,6 +24,9 @@ function navigate(route) {
   state.currentRoute = route;
   window.location.hash = route;
 
+  const sidebar = document.querySelector(".sidebar");
+  if (sidebar) sidebar.classList.remove("mobile-open");
+
   document.querySelectorAll(".nav-link").forEach((link) => {
     link.classList.toggle("active", link.dataset.route === route);
   });
@@ -37,6 +40,33 @@ function navigate(route) {
   if (route === "scout") setupScoutView();
   if (route === "draft") loadDraftView();
   if (route === "history") loadHistoryView();
+}
+
+function toggleMobileNav() {
+  const sidebar = document.querySelector(".sidebar");
+  if (sidebar) sidebar.classList.toggle("mobile-open");
+}
+
+function syncSeriesTypeFromHeader(seriesType) {
+  const draftSelect = document.getElementById("draft-series-type");
+  if (draftSelect) draftSelect.value = seriesType;
+  updateHeaderSeriesIndicator();
+}
+
+function updateHeaderSeriesIndicator() {
+  const indicator = document.getElementById("header-game-indicator");
+  const headerSelect = document.getElementById("header-series-type");
+  if (!indicator) return;
+  if (state.currentDraft) {
+    const d = state.currentDraft;
+    if (headerSelect) headerSelect.value = d.series_type;
+    indicator.innerText = d.status === "completed"
+      ? `${d.series_type} · 已完结 (${d.blue_score}:${d.red_score})`
+      : `${d.series_type} · Game ${d.current_game} (${d.blue_score}:${d.red_score})`;
+  } else {
+    const selectedType = headerSelect ? headerSelect.value : "BO3";
+    indicator.innerText = `${selectedType} · 未开启`;
+  }
 }
 
 window.addEventListener("hashchange", () => {
@@ -179,25 +209,141 @@ async function openTeamModal(teamId) {
     document.getElementById("modal-team-name").innerText = `${team.name} (${team.style})`;
     document.getElementById("modal-team-stats").innerText = `胜率 ${Math.round(team.win_rate * 100)}% | 场均时长 ${team.avg_game_minutes}m | 视野分 ${team.avg_vision_score}`;
 
+    renderTeamStyleRadar(team);
+
     const playersTbody = document.getElementById("modal-players-tbody");
     playersTbody.innerHTML = (team.players || [])
       .map(
         (p) => `
       <tr>
-        <td><span class="badge badge-blue">${p.role}</span></td>
-        <td><strong>${p.name}</strong></td>
+        <td><span class="badge badge-blue">${escapeHTML(p.role)}</span></td>
+        <td><strong>${escapeHTML(p.name)}</strong></td>
         <td>${p.kda}</td>
-        <td>${(p.champion_pool || []).map((c) => c.champion_id).join(", ")}</td>
-        <td><span class="badge badge-gold">${p.recent_form}</span></td>
+        <td>${escapeHTML((p.champion_pool || []).map((c) => {
+          const champ = state.champions.find((ch) => ch.id === c.champion_id);
+          return champ ? champ.name : c.champion_id;
+        }).join(", "))}</td>
+        <td><span class="badge badge-gold">${escapeHTML(p.recent_form)}</span></td>
       </tr>
     `
       )
       .join("");
 
+    const recentMatchesTbody = document.getElementById("modal-recent-matches-tbody");
+    if (recentMatchesTbody) {
+      const recentMatches = team.recent_matches || [];
+      recentMatchesTbody.innerHTML = recentMatches.length
+        ? recentMatches
+            .map((m) => {
+              const isHome = m.team_id === team.id;
+              const oppId = isHome ? m.opponent_id : m.team_id;
+              const opp = state.teams.find((t) => t.id === oppId) || { name: oppId };
+              const teamWon = isHome ? m.result === "win" : m.result === "loss";
+              const objs = m.objectives || {};
+              return `
+                <tr>
+                  <td>${escapeHTML(m.played_at || "-")}</td>
+                  <td>${escapeHTML(opp.name)}</td>
+                  <td><span class="badge ${teamWon ? "badge-green" : "badge-red"}">${teamWon ? "胜" : "负"}</span></td>
+                  <td>${m.duration_minutes} 分钟</td>
+                  <td>🐉 ${objs.dragons || 0} / 👾 ${objs.barons || 0}</td>
+                </tr>
+              `;
+            })
+            .join("")
+        : `<tr><td colspan="5" style="color: var(--text-muted);">暂无近期对局记录</td></tr>`;
+    }
+
     document.getElementById("team-detail-modal").classList.add("active");
   } catch (err) {
     console.error(err);
   }
+}
+
+function renderTeamStyleRadar(team) {
+  const descEl = document.getElementById("modal-style-desc");
+  const obj = team.objective_rates || {};
+  const styleLabels = {
+    "early-aggression": "前期进攻型：高频入侵与前期越塔，强调前 15 分钟建立经济领先并控下小龙与先锋。",
+    "late-macro": "运营后期型：稳健发育与视野压制，擅长 25 分钟后大龙拉扯与高胜率团战收割。",
+    "skirmish": "打架乱战型：高频率小规模接团，一血参与率高，通过连续滚雪球压缩比赛时长。",
+  };
+  if (descEl) {
+    descEl.innerHTML = `
+      <div style="margin-bottom: 8px; color: var(--text-main); font-weight: 600;">${escapeHTML(styleLabels[team.style] || `风格标签：${team.style}`)}</div>
+      <div>• 一血侵略率：<strong>${Math.round((team.first_blood_rate || 0) * 100)}%</strong> · 场均视野分：<strong>${team.avg_vision_score}</strong></div>
+      <div>• 资源控制：小龙 <strong>${Math.round((obj.dragon || 0) * 100)}%</strong> / 先锋 <strong>${Math.round((obj.herald || 0) * 100)}%</strong> / 男爵 <strong>${Math.round((obj.baron || 0) * 100)}%</strong></div>
+    `;
+  }
+
+  const canvas = document.getElementById("team-radar-canvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  const w = canvas.width;
+  const h = canvas.height;
+  const cx = w / 2;
+  const cy = h / 2 + 4;
+  const radius = Math.min(w, h) / 2 - 34;
+
+  ctx.clearRect(0, 0, w, h);
+
+  const axes = [
+    { label: "胜率", val: Math.min(1, Math.max(0.1, team.win_rate || 0.5)) },
+    { label: "前期", val: Math.min(1, Math.max(0.1, team.first_blood_rate || 0.5)) },
+    { label: "小龙", val: Math.min(1, Math.max(0.1, obj.dragon || 0.5)) },
+    { label: "大龙", val: Math.min(1, Math.max(0.1, obj.baron || 0.5)) },
+    { label: "视野", val: Math.min(1, Math.max(0.1, (team.avg_vision_score || 70) / 100)) },
+  ];
+
+  // Grid rings
+  ctx.strokeStyle = "#23314d";
+  ctx.lineWidth = 1;
+  [0.4, 0.7, 1.0].forEach((scale) => {
+    ctx.beginPath();
+    axes.forEach((_, idx) => {
+      const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / axes.length;
+      const x = cx + Math.cos(angle) * radius * scale;
+      const y = cy + Math.sin(angle) * radius * scale;
+      if (idx === 0) ctx.moveTo(x, y);
+      else ctx.lineTo(x, y);
+    });
+    ctx.closePath();
+    ctx.stroke();
+  });
+
+  // Axis lines & labels
+  ctx.fillStyle = "#94a3b8";
+  ctx.font = "11px sans-serif";
+  ctx.textAlign = "center";
+  axes.forEach((ax, idx) => {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / axes.length;
+    const xEnd = cx + Math.cos(angle) * radius;
+    const yEnd = cy + Math.sin(angle) * radius;
+    ctx.beginPath();
+    ctx.moveTo(cx, cy);
+    ctx.lineTo(xEnd, yEnd);
+    ctx.stroke();
+
+    const lx = cx + Math.cos(angle) * (radius + 16);
+    const ly = cy + Math.sin(angle) * (radius + 16) + 4;
+    ctx.fillText(ax.label, lx, ly);
+  });
+
+  // Data polygon
+  ctx.beginPath();
+  axes.forEach((ax, idx) => {
+    const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / axes.length;
+    const x = cx + Math.cos(angle) * radius * ax.val;
+    const y = cy + Math.sin(angle) * radius * ax.val;
+    if (idx === 0) ctx.moveTo(x, y);
+    else ctx.lineTo(x, y);
+  });
+  ctx.closePath();
+  ctx.fillStyle = "rgba(6, 182, 212, 0.25)";
+  ctx.fill();
+  ctx.strokeStyle = "#06b6d4";
+  ctx.lineWidth = 2;
+  ctx.stroke();
 }
 
 function closeTeamModal() {
@@ -234,8 +380,25 @@ async function fetchScoutReport() {
   }
 }
 
+async function exportScoutReport() {
+  const teamId = document.getElementById("scout-team-select").value;
+  const matchesCount = parseInt(document.getElementById("scout-matches-count").value, 10) || 5;
+  if (!teamId) {
+    showToast("请先选择要导出报告的战队", "error");
+    return;
+  }
+  try {
+    await api.downloadScoutReport(teamId, matchesCount);
+    showToast("侦察报告 JSON 已下载", "success");
+  } catch (err) {
+    console.error(err);
+  }
+}
+
 function renderScoutReport(report) {
   document.getElementById("scout-result-panel").style.display = "block";
+  const compPrefEl = document.getElementById("scout-comp-pref");
+  if (compPrefEl) compPrefEl.innerText = report.comp_preference || "--";
   document.getElementById("scout-summary-text").innerText = report.style_summary || "暂无风格总结";
 
   document.getElementById("scout-stat-gold15").innerText = `${report.gold_diff_at_15 > 0 ? "+" : ""}${report.gold_diff_at_15}`;
@@ -495,6 +658,7 @@ async function renderDraftView() {
   const activeContainer = document.getElementById("draft-active-container");
   const emptyNotice = document.getElementById("draft-empty-notice");
   renderDraftResumeSelector();
+  updateHeaderSeriesIndicator();
 
   if (!draft) {
     if (activeContainer) activeContainer.style.display = "none";
@@ -504,6 +668,9 @@ async function renderDraftView() {
 
   if (emptyNotice) emptyNotice.style.display = "none";
   if (activeContainer) activeContainer.style.display = "block";
+
+  const draftSelect = document.getElementById("draft-series-type");
+  if (draftSelect) draftSelect.value = draft.series_type;
 
   // Header info
   document.getElementById("draft-blue-name").innerText = draft.blue_team_name;
@@ -543,11 +710,42 @@ async function renderDraftView() {
   renderPickSlots("blue-picks-list", currGame.blue_picks, "blue");
   renderPickSlots("red-picks-list", currGame.red_picks, "red");
 
-  // Render Fearless Strip
+  // Render Fearless Strip & Series History Strip
   renderFearlessLockedStrip(draft.series_picked_champions || []);
+  renderDraftSeriesHistoryStrip(draft);
 
   // Render Champions Pool
   renderChampionsPool();
+}
+
+function renderDraftSeriesHistoryStrip(draft) {
+  const strip = document.getElementById("draft-series-history-strip");
+  const meta = document.getElementById("draft-series-history-meta");
+  if (!strip) return;
+  const games = draft.games || [];
+  if (meta) {
+    meta.innerText = draft.status === "completed"
+      ? `共 ${games.length} 局 · 系列赛已完结`
+      : `当前 Game ${draft.current_game} · 已记录 ${games.length} 局`;
+  }
+  strip.innerHTML = games
+    .map((game) => {
+      const winnerLabel = game.winner === "blue" ? "蓝方胜" : game.winner === "red" ? "红方胜" : "进行中";
+      const badgeClass = game.winner === "blue" ? "badge-blue" : game.winner === "red" ? "badge-red" : "badge-gold";
+      const bluePicks = (game.blue_picks || []).map((p) => p.champion_name).join(", ") || "待选";
+      const redPicks = (game.red_picks || []).map((p) => p.champion_name).join(", ") || "待选";
+      return `
+        <div style="flex: 1; min-width: 220px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; font-size: 12px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
+            <strong>Game ${game.game_number}</strong>
+            <span class="badge ${badgeClass}" style="font-size: 10px; padding: 1px 6px;">${winnerLabel}</span>
+          </div>
+          <div style="color: var(--blue-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">蓝: ${escapeHTML(bluePicks)}</div>
+          <div style="color: var(--red-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">红: ${escapeHTML(redPicks)}</div>
+        </div>
+      `;
+    })
+    .join("");
 }
 
 function renderBanSlots(containerId, bansList, count) {
@@ -893,6 +1091,12 @@ async function loadHistoryView(draftId = null) {
                 <strong>Game ${game.game_number}</strong>
                 <span class="badge ${game.winner === "blue" ? "badge-blue" : "badge-red"}">${game.winner ? (game.winner === "blue" ? "蓝方胜" : "红方胜") : "选角中"}</span>
               </div>
+              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;">
+                蓝方 Bans: ${escapeHTML((game.blue_bans || []).map((ban) => ban.champion_name).join(", ") || "无")}
+              </div>
+              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 8px;">
+                红方 Bans: ${escapeHTML((game.red_bans || []).map((ban) => ban.champion_name).join(", ") || "无")}
+              </div>
               <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 6px;">
                 蓝方 Picks: ${escapeHTML((game.blue_picks || []).map((pick) => pick.champion_name).join(", ") || "无")}
               </div>
@@ -903,6 +1107,10 @@ async function loadHistoryView(draftId = null) {
           `
             )
             .join("")}
+        </div>
+        <div style="margin-top: 12px; font-size: 12px; color: var(--text-muted);">
+          全局 Fearless 已锁定英雄 (${(hist.series_picked_champions || []).length} 位):
+          ${escapeHTML((hist.series_picked_champions || []).map((cid) => (state.champions.find((c) => c.id === cid)?.name || cid)).join(", ") || "无")}
         </div>
       </div>
     `;

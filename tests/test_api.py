@@ -150,7 +150,15 @@ class TestDraftLensAPI(unittest.TestCase):
     def test_champions_endpoint(self):
         resp = self.client.get("/api/champions")
         self.assertEqual(resp.status_code, 200)
-        self.assertEqual(len(resp.json()), 60)
+        champs = resp.json()
+        self.assertEqual(len(champs), 60)
+        self.assertIn("matchup_summary", champs[0])
+        summary = champs[0]["matchup_summary"]
+        self.assertEqual(summary["pair_count"], 59)
+        self.assertIn("avg_matchup_winrate", summary)
+        self.assertIn("best_synergy", summary)
+        self.assertIn("best_counter", summary)
+        self.assertIn("hardest_counter", summary)
 
         resp_mid = self.client.get("/api/champions?role=MID")
         self.assertEqual(resp_mid.status_code, 200)
@@ -178,6 +186,8 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertIn("gold_diff_curve", report)
         self.assertIn("style_summary", report)
         self.assertTrue(len(report["style_summary"]) > 5)
+        self.assertIn("comp_preference", report)
+        self.assertTrue(len(report["comp_preference"]) > 4)
         self.assertIn("champion_preferences", report)
         self.assertLessEqual(len(report["champion_preferences"]), 5)
         self.assertIn("objective_timeline", report)
@@ -193,6 +203,17 @@ class TestDraftLensAPI(unittest.TestCase):
 
         # 404 for unknown team
         resp_404 = self.client.get("/api/scout/t99999")
+        self.assertEqual(resp_404.status_code, 404)
+
+    def test_scout_report_export(self):
+        resp = self.client.get("/api/scout/t01/export?matches=5")
+        self.assertEqual(resp.status_code, 200)
+        self.assertIn("attachment", resp.headers.get("content-disposition", ""))
+        data = resp.json()
+        self.assertEqual(data["team_id"], "t01")
+        self.assertIn("comp_preference", data)
+
+        resp_404 = self.client.get("/api/scout/t99999/export")
         self.assertEqual(resp_404.status_code, 404)
 
     def test_legacy_objectives_get_estimated_timeline(self):
@@ -398,18 +419,51 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertEqual(hist["blue_team"]["score"], 1)
 
     # -------------------------------------------------------------
-    # 5. Static Assets
+    # 5. Static Assets & Runtime Contract
     # -------------------------------------------------------------
     def test_static_assets(self):
         resp_index = self.client.get("/")
         self.assertEqual(resp_index.status_code, 200)
         self.assertIn("DraftLens", resp_index.text)
+        for element_id in (
+            "header-series-type",
+            "header-game-indicator",
+            "mobile-nav-toggle",
+            "team-radar-canvas",
+            "modal-recent-matches-tbody",
+            "draft-series-history-strip",
+            "scout-comp-pref",
+        ):
+            self.assertIn(element_id, resp_index.text)
 
         resp_css = self.client.get("/static/css/style.css")
         self.assertEqual(resp_css.status_code, 200)
+        self.assertIn(".mobile-nav-toggle", resp_css.text)
+        self.assertIn("@media (max-width: 768px)", resp_css.text)
 
         resp_js = self.client.get("/static/js/app.js")
         self.assertEqual(resp_js.status_code, 200)
+        for fn_name in (
+            "renderTeamStyleRadar",
+            "renderDraftSeriesHistoryStrip",
+            "toggleMobileNav",
+            "exportScoutReport",
+        ):
+            self.assertIn(fn_name, resp_js.text)
+
+    def test_run_json_contract(self):
+        import json
+        from pathlib import Path
+        run_path = Path(__file__).resolve().parent.parent / "run.json"
+        self.assertTrue(run_path.exists(), "run.json must exist at repo root")
+        data = json.loads(run_path.read_text(encoding="utf-8"))
+        self.assertEqual(data["runtime"], "python")
+        self.assertEqual(data["requirements"], "requirements.txt")
+        self.assertEqual(data["prepare"], [])
+        self.assertEqual(data["health_url"], "/api/health")
+        self.assertIn("{python}", data["start"])
+        self.assertIn("{host}", data["start"])
+        self.assertIn("{port}", data["start"])
 
 
 if __name__ == "__main__":

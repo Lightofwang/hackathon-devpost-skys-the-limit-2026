@@ -13,9 +13,19 @@
   <!-- Top Header -->
   <header class="top-header">
     <div class="brand">
+      <button id="mobile-nav-toggle" class="mobile-nav-toggle" type="button" onclick="toggleMobileNav()" aria-label="切换导航菜单">☰</button>
       <div class="brand-logo">DL</div>
       <div class="brand-title">DraftLens</div>
       <span class="brand-badge">Fearless Draft Ready</span>
+    </div>
+    <div class="header-series-controls">
+      <label class="header-control-label" for="header-series-type">系列赛</label>
+      <select id="header-series-type" class="form-select header-series-select" onchange="syncSeriesTypeFromHeader(this.value)">
+        <option value="BO3">BO3</option>
+        <option value="BO5">BO5</option>
+        <option value="BO1">BO1</option>
+      </select>
+      <span id="header-game-indicator" class="badge badge-gold">未开启系列赛</span>
     </div>
     <div class="header-status">
       <div class="status-badge">
@@ -183,6 +193,7 @@
             </select>
           </div>
           <button class="btn btn-primary" onclick="fetchScoutReport()">🔍 生成侦察报告</button>
+          <button class="btn btn-secondary" onclick="exportScoutReport()">📥 导出 JSON</button>
         </div>
 
         <!-- Scout Result Panel -->
@@ -190,8 +201,11 @@
           <!-- Style Summary Banner -->
           <div class="scout-summary-banner">
             <span class="scout-summary-icon">🧠</span>
-            <div>
-              <strong style="color: var(--accent); font-size: 13px; text-transform: uppercase;">教练决策画像总结</strong>
+            <div style="flex: 1;">
+              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 4px;">
+                <strong style="color: var(--accent); font-size: 13px; text-transform: uppercase;">教练决策画像总结</strong>
+                <span id="scout-comp-pref" class="badge badge-gold">--</span>
+              </div>
               <div id="scout-summary-text" class="scout-summary-text">--</div>
             </div>
           </div>
@@ -221,7 +235,7 @@
           </div>
 
           <!-- Charts & Objectives Panel -->
-          <div style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 24px;">
+          <div class="scout-charts-grid" style="display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 24px;">
             <!-- Canvas Gold Diff Chart -->
             <div class="panel" style="margin-bottom: 0;">
               <div class="panel-header">
@@ -409,6 +423,15 @@
             <div id="fearless-locked-strip" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;"></div>
           </div>
 
+          <!-- Series History Strip -->
+          <div style="background-color: var(--bg-card); border: 1px solid var(--border-color); border-radius: 8px; padding: 10px 16px; margin-bottom: 16px;">
+            <div style="font-size: 13px; font-weight: 700; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
+              <span>📜 系列赛各局选角历史条</span>
+              <span id="draft-series-history-meta" class="badge badge-blue">Game 1 进行中</span>
+            </div>
+            <div id="draft-series-history-strip" style="display: flex; gap: 10px; flex-wrap: wrap;"></div>
+          </div>
+
           <!-- Main Draft Interactive Board -->
           <div class="draft-board-container">
             <!-- Left: Blue Side -->
@@ -512,6 +535,12 @@
       <h2 id="modal-team-name" style="margin-bottom: 6px;">--</h2>
       <p id="modal-team-stats" style="font-size: 13px; color: var(--text-muted); margin-bottom: 18px;">--</p>
 
+      <div class="panel-title" style="margin-bottom: 10px;">风格雷达描述与能力画像</div>
+      <div class="team-modal-radar-row">
+        <canvas id="team-radar-canvas" width="240" height="220" style="flex-shrink: 0;"></canvas>
+        <div id="modal-style-desc" class="team-modal-style-desc">--</div>
+      </div>
+
       <div class="panel-title" style="margin-bottom: 10px;">战队选手阵容名单</div>
       <div class="data-table-wrapper" style="margin-bottom: 20px;">
         <table class="data-table">
@@ -525,6 +554,22 @@
             </tr>
           </thead>
           <tbody id="modal-players-tbody"></tbody>
+        </table>
+      </div>
+
+      <div class="panel-title" style="margin-bottom: 10px;">近 5 场对局结果</div>
+      <div class="data-table-wrapper">
+        <table class="data-table">
+          <thead>
+            <tr>
+              <th>时间</th>
+              <th>对手</th>
+              <th>胜负</th>
+              <th>时长</th>
+              <th>中立资源</th>
+            </tr>
+          </thead>
+          <tbody id="modal-recent-matches-tbody"></tbody>
         </table>
       </div>
     </div>

@@ -10,7 +10,8 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from fastapi.staticfiles import StaticFiles
 
-from app.db import init_db
+from app.db import get_connection, init_db
+from app.seed import seed_database
 from app.routers.teams import router as teams_router
 from app.routers.scout import router as scout_router
 from app.routers.draft import router as draft_router
@@ -20,8 +21,15 @@ STATIC_DIR = Path(__file__).resolve().parent / "static"
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
-    # Initialize DB schema on start
+    # Initialize DB schema and seed idempotently on empty database
     init_db()
+    conn = get_connection()
+    try:
+        team_count = conn.execute("SELECT COUNT(*) FROM teams").fetchone()[0]
+    finally:
+        conn.close()
+    if team_count == 0:
+        seed_database()
     yield
 
 

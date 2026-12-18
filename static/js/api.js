@@ -58,6 +58,30 @@ const api = {
   getMatches: (teamId = "", limit = 20) => request(`/matches?team_id=${teamId}&limit=${limit}`),
   getChampions: (role = "") => request(role ? `/champions?role=${encodeURIComponent(role)}` : "/champions"),
   getScoutReport: (teamId, matches = 5) => request(`/scout/${teamId}?matches=${matches}`),
+  downloadScoutReport: async (teamId, matches = 5) => {
+    let response;
+    try {
+      response = await fetch(`${API_BASE}/scout/${encodeURIComponent(teamId)}/export?matches=${matches}`);
+    } catch (err) {
+      showToast("下载侦察报告失败，请检查网络连接", "error");
+      throw err;
+    }
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const message = data.detail || `请求失败 (HTTP ${response.status})`;
+      showToast(message, "error");
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `draftlens-scout-${teamId}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
   createDraft: (blueId, redId, seriesType = "BO3", seriesName = "") =>
     request("/draft", {
       method: "POST",

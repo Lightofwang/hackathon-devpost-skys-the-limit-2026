@@ -126,4 +126,21 @@ Measured over 25 samples on local test runner:
   - $p_{95}$: 14.47 ms (Specification requirement: $< 200$ ms)
 
 ### 3. Fearless Rule Compliance
-- Validated via `test_fearless_draft_rule_across_games`: Game 1 picks were locked in Game 2. Attempts to pick previously chosen champions triggered immediate HTTP 400 rejection with `{"detail": "champion already picked in this series (Fearless Draft)"}`.
+- Validated via `test_fearless_draft_rule_across_games` and `experiment.py` (56/56 cross-game probes rejected): Game 1 picks were locked in Game 2/3. Attempts to pick previously chosen champions triggered immediate HTTP 400 rejection with `{"detail": "champion already picked in this series (Fearless Draft)"}`.
+
+---
+
+## Retrofit Update (Coverage Audit, Fixes & Controlled Experiment)
+
+- **Coverage Audit (`COVERAGE.md`)**: Audited all 28 spec items in `spec.md` and resolved every partial/missing item (28/28 ✅):
+  - Auto-seeded empty SQLite DB on cold start in `main.py::lifespan` and added `run.json` (`prepare: []`, `{python} -m uvicorn main:app --host {host} --port {port}`, `health_url: /api/health`).
+  - Added `matchup_summary` to `GET /api/champions`, explicit `comp_preference` to `GET /api/scout/{team_id}`, and `GET /api/scout/{team_id}/export` JSON download.
+  - Added header series selector & current game indicator, collapsible mobile navigation (`<= 768px`), team modal 5-axis style radar & recent 5 matches table, in-draft per-game series history strip, and bans/Fearless comparison in history replay.
+- **Test Suite**: Expanded from 16 to **23 tests** (`python3 -m unittest discover -s tests -p "test_*.py" -v` — all 23 passing).
+- **Controlled Experiment (`experiment.py`)**: Compared `random_legal`, `global_wr_greedy`, and `draftlens_heuristic` on 84 identical BO3 Fearless Draft games (840 picks/strategy) + 168 head-to-head games:
+  - Ally synergy: **0.1412** (DraftLens) vs **0.0766** (Global WR Greedy) and **0.0751** (Random).
+  - Comfort pool hit rate: **70.36%** vs **44.17%** (Global WR Greedy) and **41.90%** (Random).
+  - Head-to-head vs Global WR Greedy: **50.62%** matchup winrate, **+0.0582** counter advantage.
+  - Latency: recommend **6.17 ms p50 / 13.15 ms p95**, scouting **0.78 ms p50 / 0.87 ms p95**, `$0.00` external API cost.
+  - Disclosed limitation: `recommend.py` does not penalize duplicate roles during Top-1 auto-picking (`94.05%` role-collision comp rate without manual role filtering).
+- **Judge Guide**: Added [`JUDGES.md`](JUDGES.md) with one-command run and verification paths.

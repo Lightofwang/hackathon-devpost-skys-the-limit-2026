@@ -32,6 +32,14 @@ def _estimate_objective_timeline(match: Dict[str, Any]) -> List[Dict[str, Any]]:
     return sorted(events, key=lambda event: event["minute"])
 
 
+def _infer_comp_preference(style: str, avg_gold_15: int, avg_baron_rate: float) -> str:
+    if avg_gold_15 >= 400 or style == "early-aggression":
+        return "前中期进攻阵容（偏重对线压制与先锋滚雪球）"
+    if avg_gold_15 <= -200 or style == "late-macro" or avg_baron_rate >= 0.55:
+        return "后期团战阵容（偏重发育运营与大龙阵地战）"
+    return "前中期小规模团战阵容（偏重资源拉扯与中期接团）"
+
+
 def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str, Any]:
     conn = get_connection()
     try:
@@ -70,6 +78,7 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
                 "avg_vision_score": team["avg_vision_score"],
                 "first_blood_rate": team["first_blood_rate"],
                 "gold_diff_at_15": 0,
+                "comp_preference": _infer_comp_preference(team["style"], 0, obj_rates.get("baron", 0.5)),
                 "style_summary": f"基础战队风格：{team['style']}",
                 "champion_preferences": [],
                 "gold_diff_curve": [],
@@ -204,6 +213,8 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
         else:
             style_str = f"均衡运营型：15 分钟经济差距平稳（{avg_gold_15:+d}），平均视野分 {avg_vision}，擅长资源拉扯与兵线调配"
 
+        comp_pref = _infer_comp_preference(team["style"], avg_gold_15, avg_baron_rate)
+
         result = {
             "team_id": team_id,
             "team_name": team["name"],
@@ -217,6 +228,7 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
             "avg_vision_score": avg_vision,
             "first_blood_rate": fb_rate,
             "gold_diff_at_15": avg_gold_15,
+            "comp_preference": comp_pref,
             "style_summary": style_str,
             "champion_preferences": champion_preferences,
             "gold_diff_curve": avg_curve,
