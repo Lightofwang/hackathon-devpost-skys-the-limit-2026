@@ -21,7 +21,7 @@ Or execute via `run.json` (`health_url`: `/api/health`):
 - **Core Business Logic**:
   - [`app/services/scout.py`](app/services/scout.py) — Macro scouting aggregation, 15m gold curve, comp preference (`_infer_comp_preference`), objective timeline
   - [`app/services/draft.py`](app/services/draft.py) — 20-turn draft state machine & global Fearless Draft lock enforcement
-  - [`app/services/recommend.py`](app/services/recommend.py) — Local linear heuristic recommender (`0.35*WR + 0.25*Syn + 0.25*Cnt + 0.15*Comfort`)
+  - [`app/services/recommend.py`](app/services/recommend.py) — Role-aware Pick recommender (`0.35*WR + 0.25*Syn + 0.25*Cnt + 0.15*Comfort`) & opponent-denial Ban recommender with Fearless scarcity alerts
 - **HTTP Routers**: [`app/routers/teams.py`](app/routers/teams.py), [`app/routers/scout.py`](app/routers/scout.py), [`app/routers/draft.py`](app/routers/draft.py)
 - **Frontend SPA**: [`static/index.html`](static/index.html), [`static/js/api.js`](static/js/api.js), [`static/js/app.js`](static/js/app.js), [`static/css/style.css`](static/css/style.css)
 - **Spec Audit & Tests**: [`COVERAGE.md`](COVERAGE.md), [`tests/test_seed.py`](tests/test_seed.py), [`tests/test_api.py`](tests/test_api.py)
@@ -30,10 +30,10 @@ Or execute via `run.json` (`health_url`: `/api/health`):
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
-Expected: `Ran 23 tests` — `OK`.
+Expected: `Ran 26 tests` — `OK`.
 
 ### Verify Controlled Experiment
 ```bash
 python3 experiment.py
 ```
-Runs in ~24 seconds against an isolated temporary SQLite database, compares `random_legal`, `global_wr_greedy`, and `draftlens_heuristic` across 84 BO3 games (840 picks/strategy) plus 168 head-to-head games, benchmarks scouting/recommendation latencies, verifies 56/56 Fearless Draft duplicate rejections, and writes [`experiment_results.json`](experiment_results.json).
+Runs in ~26 seconds against an isolated temporary SQLite database, compares `random_legal`, `global_wr_greedy`, `role_aware_wr_greedy`, and `draftlens_heuristic` across 168 BO3 games (1,680 picks/strategy) plus 168 active-ban/active-pick head-to-head games, benchmarks scouting/recommendation latencies, verifies 112/112 Fearless Draft duplicate rejections per strategy, and writes [`experiment_results.json`](experiment_results.json).

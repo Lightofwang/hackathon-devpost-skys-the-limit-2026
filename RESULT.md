@@ -136,11 +136,11 @@ Measured over 25 samples on local test runner:
   - Auto-seeded empty SQLite DB on cold start in `main.py::lifespan` and added `run.json` (`prepare: []`, `{python} -m uvicorn main:app --host {host} --port {port}`, `health_url: /api/health`).
   - Added `matchup_summary` to `GET /api/champions`, explicit `comp_preference` to `GET /api/scout/{team_id}`, and `GET /api/scout/{team_id}/export` JSON download.
   - Added header series selector & current game indicator, collapsible mobile navigation (`<= 768px`), team modal 5-axis style radar & recent 5 matches table, in-draft per-game series history strip, and bans/Fearless comparison in history replay.
-- **Test Suite**: Expanded from 16 to **23 tests** (`python3 -m unittest discover -s tests -p "test_*.py" -v` — all 23 passing).
-- **Controlled Experiment (`experiment.py`)**: Compared `random_legal`, `global_wr_greedy`, and `draftlens_heuristic` on 84 identical BO3 Fearless Draft games (840 picks/strategy) + 168 head-to-head games:
-  - Ally synergy: **0.1412** (DraftLens) vs **0.0766** (Global WR Greedy) and **0.0751** (Random).
-  - Comfort pool hit rate: **70.36%** vs **44.17%** (Global WR Greedy) and **41.90%** (Random).
-  - Head-to-head vs Global WR Greedy: **50.62%** matchup winrate, **+0.0582** counter advantage.
-  - Latency: recommend **6.17 ms p50 / 13.15 ms p95**, scouting **0.78 ms p50 / 0.87 ms p95**, `$0.00` external API cost.
-  - Disclosed limitation: `recommend.py` does not penalize duplicate roles during Top-1 auto-picking (`94.05%` role-collision comp rate without manual role filtering).
+- **Test Suite**: Expanded to **26 tests** (`python3 -m unittest discover -s tests -p "test_*.py" -v` — all 26 passing), covering same-team 400 validation, 5-role distinct Pick coverage, opponent-comfort Ban targeting, explicit `?role=` filtering, and timeline-accurate opponent scouting.
+- **Controlled Experiment (`experiment.py`)**: Compared `random_legal`, `global_wr_greedy`, `role_aware_wr_greedy` (stronger role-balanced tier-list baseline), and `draftlens_heuristic` across 56 ordered pairs (168 BO3 games / 1,680 picks per strategy) plus 168 active-ban/active-pick head-to-head games:
+  - Valid 5-role composition rate: **100.00%** (`5.00` distinct roles/comp) vs `11.90%` (`global_wr_greedy`) and `8.04%` (`random_legal`).
+  - Ally synergy: **0.1328** (DraftLens) vs **0.0793** (`role_aware_wr_greedy`), **0.0774** (`global_wr_greedy`), and **0.0736** (`random_legal`).
+  - Comfort pool hit rate: **66.61%** vs **40.65%** (`role_aware_wr_greedy`).
+  - Active-ban/pick head-to-head vs `role_aware_wr_greedy`: **50.36%** matchup winrate, **+0.0521** counter advantage, **0.1209 vs 0.0648** ally synergy, **67.02% vs 37.50%** comfort hit rate, and **98.33% vs 36.79%** opponent comfort ban denial rate.
+  - Latency & compliance: Pick recommend **1.99 ms p50 / 2.43 ms p95**, Ban recommend **0.98 ms p50 / 2.35 ms p95**, scouting **0.75 ms p50 / 0.79 ms p95** (80 samples), **112/112** Fearless cross-game probes rejected per strategy, `$0.00` external API cost.
 - **Judge Guide**: Added [`JUDGES.md`](JUDGES.md) with one-command run and verification paths.
