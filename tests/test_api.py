@@ -293,6 +293,74 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertEqual(deleted.status_code, 204)
         self.assertEqual(self.client.get(f"/api/draft/{draft_id}").status_code, 404)
 
+    def test_draft_same_team_rejected(self):
+        resp = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t01",
+            "series_type": "BO3",
+        })
+        self.assertEqual(resp.status_code, 400)
+        self.assertIn("must be different", resp.json()["detail"])
+
+    def test_draft_recommendations_role_coverage_and_ban_denial(self):
+        """Verify Ban recommendations target opponent comfort and Pick recommendations fill 5 distinct roles."""
+        resp = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO3",
+        })
+        self.assertEqual(resp.status_code, 200)
+        draft = resp.json()
+        draft_id = draft["id"]
+
+        # Load t02 (Red) comfort champions to verify Blue's Ban 1 targets opponent comfort
+        red_players = self.client.get("/api/players?team_id=t02").json()
+        red_comfort_cids = {
+            entry["champion_id"]
+            for p in red_players
+            for entry in p.get("champion_pool", [])
+        }
+
+        ban_rec_resp = self.client.post(f"/api/draft/{draft_id}/recommend")
+        self.assertEqual(ban_rec_resp.status_code, 200)
+        ban_rec = ban_rec_resp.json()
+        self.assertEqual(ban_rec["action"], "ban")
+        self.assertTrue(ban_rec["role_filter_applied"])
+        self.assertIn(ban_rec["recommendations"][0]["champion_id"], red_comfort_cids)
+        self.assertTrue(any("对手" in reason for reason in ban_rec["recommendations"][0]["reasons"]))
+
+        # Play full 20-turn game choosing Top-1 recommendation each turn
+        for turn in DRAFT_TURNS:
+            rec_data = self.client.post(f"/api/draft/{draft_id}/recommend").json()
+            chosen_cid = rec_data["recommendations"][0]["champion_id"]
+            endpoint = "/ban" if turn["action"] == "ban" else "/pick"
+            act_resp = self.client.post(f"/api/draft/{draft_id}{endpoint}", json={
+                "champion_id": chosen_cid,
+                "side": turn["side"],
+            })
+            self.assertEqual(act_resp.status_code, 200)
+            draft = act_resp.json()
+
+        game1 = draft["games"][0]
+        blue_roles = {p["role"] for p in game1["blue_picks"]}
+        red_roles = {p["role"] for p in game1["red_picks"]}
+        self.assertEqual(blue_roles, {"TOP", "JUG", "MID", "ADC", "SUP"})
+        self.assertEqual(red_roles, {"TOP", "JUG", "MID", "ADC", "SUP"})
+
+    def test_draft_recommend_explicit_role_query(self):
+        resp = self.client.post("/api/draft", json={
+            "blue_team_id": "t03",
+            "red_team_id": "t04",
+            "series_type": "BO3",
+        })
+        draft_id = resp.json()["id"]
+        rec_resp = self.client.post(f"/api/draft/{draft_id}/recommend?role=MID")
+        self.assertEqual(rec_resp.status_code, 200)
+        recs = rec_resp.json()["recommendations"]
+        self.assertEqual(len(recs), 3)
+        for r in recs:
+            self.assertEqual(r["role"], "MID")
+
     def test_draft_session_and_recommendations(self):
         # Create draft session
         resp = self.client.post("/api/draft", json={
@@ -433,6 +501,9 @@ class TestDraftLensAPI(unittest.TestCase):
             "modal-recent-matches-tbody",
             "draft-series-history-strip",
             "scout-comp-pref",
+            "recommend-mode-title",
+            "recommend-target-roles",
+            "recommend-scarcity-badge",
         ):
             self.assertIn(element_id, resp_index.text)
 

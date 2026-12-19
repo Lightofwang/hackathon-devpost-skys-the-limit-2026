@@ -500,11 +500,12 @@
           <!-- Bottom: Heuristic Recommendation Panel -->
           <div class="recommend-panel">
             <div class="recommend-header">
-              <div style="display: flex; align-items: center; gap: 8px;">
+              <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
                 <span style="font-size: 20px;">🤖</span>
-                <strong style="font-size: 15px;">教练选角启发式推荐引擎 (本地零 API 协同/克制加权打分)</strong>
+                <strong id="recommend-mode-title" style="font-size: 15px;">教练选角启发式推荐引擎 (本地零 API 协同/克制加权打分)</strong>
+                <span id="recommend-target-roles" class="badge badge-blue">待定位置</span>
               </div>
-              <span class="badge badge-gold">Top 3 候选与决策理由</span>
+              <span id="recommend-scarcity-badge" class="badge badge-gold">Top 3 候选与决策理由</span>
             </div>
             <div id="recommend-cards-grid" class="recommend-cards-grid">
               <!-- Dynamically rendered -->

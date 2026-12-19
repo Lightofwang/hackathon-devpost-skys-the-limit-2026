@@ -106,13 +106,17 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
 
             # Invert perspective if team was the opponent
             if not is_main_team:
-                # If opponent won, main team lost
-                team_won = (m["result"] == "loss")
+                timeline = objs.get("timeline") or []
+                if timeline:
+                    team_dragons = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "dragon")
+                    team_barons = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "baron")
+                    team_heralds = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "herald")
+                else:
+                    team_won = (m["result"] == "loss")
+                    team_dragons = max(0, 4 - dragons) if team_won else min(1, dragons)
+                    team_barons = 1 if team_won and barons == 0 else 0
+                    team_heralds = 1 if team_won and heralds == 0 else 0
                 team_fb = 1 - m.get("first_blood", 0)
-                # Approximate objective share
-                team_dragons = max(0, 4 - dragons) if team_won else min(1, dragons)
-                team_barons = 1 if team_won and barons == 0 else 0
-                team_heralds = 1 if team_won and heralds == 0 else 0
                 team_vision = round(150.0 - m.get("vision_score", 75.0), 1)
             else:
                 team_fb = m.get("first_blood", 0)

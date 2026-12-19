@@ -54,6 +54,8 @@ def create_draft_session(
 ) -> Dict[str, Any]:
     if series_type not in ("BO1", "BO3", "BO5"):
         raise HTTPException(status_code=400, detail="series_type must be BO1, BO3, or BO5")
+    if blue_team_id == red_team_id:
+        raise HTTPException(status_code=400, detail="Blue and red teams must be different")
     series_name = series_name.strip()
     if len(series_name) > 80:
         raise HTTPException(status_code=400, detail="series_name must be 80 characters or fewer")

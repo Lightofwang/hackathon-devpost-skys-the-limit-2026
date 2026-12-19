@@ -767,6 +767,9 @@ function renderPickSlots(containerId, picksList, side) {
   const container = document.getElementById(containerId);
   if (!container) return;
   const roles = ["TOP", "JUG", "MID", "ADC", "SUP"];
+  const pickedRoles = new Set(picksList.map((p) => p.role).filter(Boolean));
+  const remainingRoles = roles.filter((r) => !pickedRoles.has(r));
+  let emptyIdx = 0;
   let html = "";
   for (let i = 0; i < 5; i++) {
     const pick = picksList[i];
@@ -783,12 +786,14 @@ function renderPickSlots(containerId, picksList, side) {
         </div>
       `;
     } else {
+      const nextRole = remainingRoles[emptyIdx] || roles[i];
+      emptyIdx += 1;
       html += `
         <div class="pick-slot">
           <div class="slot-avatar" style="background-color: #23314d; color: #64748b;">${i + 1}</div>
           <div class="slot-info">
             <div class="slot-champ-name" style="color: var(--text-dim); font-size: 13px;">等待 Pick</div>
-            <div class="slot-role-label">${roles[i]}</div>
+            <div class="slot-role-label">${nextRole}</div>
           </div>
         </div>
       `;
@@ -918,15 +923,37 @@ async function fetchDraftRecommendations() {
   try {
     const res = await api.getRecommendations(draft.id);
     state.draftRecommendations = res.recommendations || [];
-    renderRecommendations();
+    renderRecommendations(res);
   } catch (err) {
     console.error(err);
   }
 }
 
-function renderRecommendations() {
+function renderRecommendations(recMeta = null) {
   const container = document.getElementById("recommend-cards-grid");
+  const modeTitle = document.getElementById("recommend-mode-title");
+  const targetRolesBadge = document.getElementById("recommend-target-roles");
+  const scarcityBadge = document.getElementById("recommend-scarcity-badge");
   if (!container) return;
+
+  if (recMeta) {
+    const isBan = recMeta.action === "ban";
+    if (modeTitle) {
+      modeTitle.innerText = isBan
+        ? "教练 Ban 位封锁推荐 (针对对手绝活与威胁)"
+        : "教练 Pick 位选角推荐 (自动过滤已占位置)";
+    }
+    if (targetRolesBadge) {
+      const rolesText = (recMeta.target_roles || []).join(" · ") || "全位置";
+      targetRolesBadge.innerText = isBan ? `敌方未选: ${rolesText}` : `我方空缺: ${rolesText}`;
+    }
+    if (scarcityBadge) {
+      const alerts = recMeta.scarcity_alert_roles || [];
+      scarcityBadge.innerText = alerts.length
+        ? `⚠️ 全局BP紧缺位: ${alerts.join(", ")}`
+        : "Top 3 候选与决策理由";
+    }
+  }
 
   if (state.draftRecommendations.length === 0) {
     container.innerHTML = `<div style="font-size: 13px; color: var(--text-dim);">当前暂无候选推荐。</div>`;
@@ -940,17 +967,17 @@ function renderRecommendations() {
       <div class="recommend-card-top">
         <div style="display: flex; align-items: center; gap: 8px;">
           <span class="badge ${idx === 0 ? "badge-gold" : "badge-blue"}">Top ${idx + 1}</span>
-          <strong style="font-size: 15px;">${r.champion_name}</strong>
-          <span class="badge badge-blue">${r.role}</span>
+          <strong style="font-size: 15px;">${escapeHTML(r.champion_name)}</strong>
+          <span class="badge badge-blue">${escapeHTML(r.role)}</span>
         </div>
         <div style="font-weight: 800; color: var(--gold); font-size: 15px;">
           ${Math.round(r.score * 100)}分
         </div>
       </div>
       <ul class="recommend-reasons">
-        ${r.reasons.map((rs) => `<li>${rs}</li>`).join("")}
+        ${r.reasons.map((rs) => `<li>${escapeHTML(rs)}</li>`).join("")}
       </ul>
-      <button class="btn btn-secondary" style="font-size: 12px; padding: 4px 10px; margin-top: 4px;" onclick="onChampionClick('${r.champion_id}')">
+      <button class="btn btn-secondary" style="font-size: 12px; padding: 4px 10px; margin-top: 4px;" onclick="onChampionClick('${escapeHTML(r.champion_id)}')">
         ✓ 一键选入 / 操作
       </button>
     </div>

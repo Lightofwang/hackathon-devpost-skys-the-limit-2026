@@ -102,8 +102,8 @@ def api_pick(draft_id: str, payload: DraftActionRequest):
 
 
 @router.post("/draft/{draft_id}/recommend")
-def api_recommend(draft_id: str):
-    return get_recommendations(draft_id)
+def api_recommend(draft_id: str, role: Optional[str] = Query(None)):
+    return get_recommendations(draft_id, role_filter=role)
 
 
 @router.post("/draft/{draft_id}/next-game")
