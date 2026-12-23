@@ -68,11 +68,19 @@ function navigate(route) {
     window.location.hash = target;
   }
 
-  const sidebar = document.querySelector(".sidebar");
-  if (sidebar) sidebar.classList.remove("mobile-open");
+  const topNav = document.getElementById("top-nav");
+  if (topNav) topNav.classList.remove("mobile-open");
+  const navToggle = document.getElementById("mobile-nav-toggle");
+  if (navToggle) navToggle.setAttribute("aria-expanded", "false");
 
   document.querySelectorAll(".nav-link").forEach((link) => {
-    link.classList.toggle("active", link.dataset.route === target);
+    const isActive = link.dataset.route === target;
+    link.classList.toggle("active", isActive);
+    if (isActive) {
+      link.setAttribute("aria-current", "page");
+    } else {
+      link.removeAttribute("aria-current");
+    }
   });
 
   document.querySelectorAll(".view-section").forEach((sec) => {
@@ -96,8 +104,11 @@ function quickScoutTeam(teamId) {
 }
 
 function toggleMobileNav() {
-  const sidebar = document.querySelector(".sidebar");
-  if (sidebar) sidebar.classList.toggle("mobile-open");
+  const topNav = document.getElementById("top-nav");
+  const navToggle = document.getElementById("mobile-nav-toggle");
+  if (!topNav) return;
+  const isOpen = topNav.classList.toggle("mobile-open");
+  if (navToggle) navToggle.setAttribute("aria-expanded", isOpen ? "true" : "false");
 }
 
 function syncSeriesTypeFromHeader(seriesType) {
@@ -155,7 +166,13 @@ async function initApp() {
       state.currentRoute = "overview";
       renderOverviewData(results[2], results[3]);
       document.querySelectorAll(".nav-link").forEach((link) => {
-        link.classList.toggle("active", link.dataset.route === "overview");
+        const isActive = link.dataset.route === "overview";
+        link.classList.toggle("active", isActive);
+        if (isActive) {
+          link.setAttribute("aria-current", "page");
+        } else {
+          link.removeAttribute("aria-current");
+        }
       });
       document.querySelectorAll(".view-section").forEach((sec) => {
         sec.classList.toggle("active", sec.id === "view-overview");
