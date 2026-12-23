@@ -2,44 +2,97 @@
  * DraftLens Frontend Application Logic
  */
 
+const SVG_ICONS = {
+  lock: `<svg width="11" height="11" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>`,
+  dragon: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 3l6 7-3 11H9L6 10l6-7z"/></svg>`,
+  herald: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg>`,
+  baron: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="12 2 15 9 22 9 16.5 14 18.5 21 12 17 5.5 21 7.5 14 2 9 9 9 12 2"/></svg>`,
+  chevronRight: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="9 18 15 12 9 6"/></svg>`,
+  check: `<svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polyline points="20 6 9 17 4 12"/></svg>`,
+};
+
+const STYLE_LABELS = {
+  "early-aggression": "前期进攻",
+  "late-macro": "运营后期",
+  skirmish: "打架型",
+};
+
 let state = {
   currentRoute: "overview",
   teams: [],
   champions: [],
   currentDraft: null,
+  draftAnalysis: null,
   openDrafts: [],
   selectedHistoryDraftId: null,
   historyFilters: { status: "", team_id: "", series_type: "", query: "" },
   historyFilterTimeout: null,
   draftRecommendations: [],
+  draftRecommendProfile: "balanced",
   draftRoleFilter: "ALL",
   draftSearchQuery: "",
   activeTeamModal: null,
 };
 
+function escapeHTML(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[character]);
+}
+
+function renderObjectiveChips(objs = {}) {
+  const d = objs.dragons ?? 0;
+  const h = objs.heralds ?? 0;
+  const b = objs.barons ?? 0;
+  return `
+    <span class="obj-chip-group">
+      <span class="obj-chip" title="小龙">D<strong>${d}</strong></span>
+      <span class="obj-chip" title="先锋">H<strong>${h}</strong></span>
+      <span class="obj-chip" title="男爵">B<strong>${b}</strong></span>
+    </span>
+  `;
+}
+
 // -------------------------------------------------------------
 // Router
 // -------------------------------------------------------------
 function navigate(route) {
-  state.currentRoute = route;
-  window.location.hash = route;
+  const validRoutes = ["overview", "teams", "scout", "draft", "history"];
+  const target = validRoutes.includes(route) ? route : "overview";
+  state.currentRoute = target;
+  if (window.location.hash !== `#${target}`) {
+    window.location.hash = target;
+  }
 
   const sidebar = document.querySelector(".sidebar");
   if (sidebar) sidebar.classList.remove("mobile-open");
 
   document.querySelectorAll(".nav-link").forEach((link) => {
-    link.classList.toggle("active", link.dataset.route === route);
+    link.classList.toggle("active", link.dataset.route === target);
   });
 
   document.querySelectorAll(".view-section").forEach((sec) => {
-    sec.classList.toggle("active", sec.id === `view-${route}`);
+    sec.classList.toggle("active", sec.id === `view-${target}`);
   });
 
-  if (route === "overview") loadOverview();
-  if (route === "teams") loadTeams();
-  if (route === "scout") setupScoutView();
-  if (route === "draft") loadDraftView();
-  if (route === "history") loadHistoryView();
+  if (target === "overview") loadOverview();
+  if (target === "teams") loadTeams();
+  if (target === "scout") setupScoutView();
+  if (target === "draft") loadDraftView();
+  if (target === "history") loadHistoryView();
+}
+
+function quickScoutTeam(teamId) {
+  navigate("scout");
+  const scoutSelect = document.getElementById("scout-team-select");
+  if (scoutSelect && teamId) {
+    scoutSelect.value = teamId;
+    fetchScoutReport();
+  }
 }
 
 function toggleMobileNav() {
@@ -76,23 +129,46 @@ window.addEventListener("hashchange", () => {
   }
 });
 
+// Close team modal on Escape key
+document.addEventListener("keydown", (e) => {
+  if (e.key === "Escape") {
+    closeTeamModal();
+  }
+});
+
 // -------------------------------------------------------------
-// Data Init
+// Data Init (parallel fetch removes waterfall on initial render)
 // -------------------------------------------------------------
 async function initApp() {
+  const hash = window.location.hash.replace("#", "") || "overview";
   try {
-    const [teams, champions] = await Promise.all([
-      api.getTeams(),
-      api.getChampions(),
-    ]);
-    state.teams = teams;
-    state.champions = champions;
-
+    const initialFetches = [api.getTeams(), api.getChampions()];
+    if (hash === "overview") {
+      initialFetches.push(api.getMatches("", 10), api.getStats());
+    }
+    const results = await Promise.all(initialFetches);
+    state.teams = results[0];
+    state.champions = results[1];
     populateTeamSelects();
-    const hash = window.location.hash.replace("#", "") || "overview";
-    navigate(hash);
+
+    if (hash === "overview" && results.length === 4) {
+      state.currentRoute = "overview";
+      renderOverviewData(results[2], results[3]);
+      document.querySelectorAll(".nav-link").forEach((link) => {
+        link.classList.toggle("active", link.dataset.route === "overview");
+      });
+      document.querySelectorAll(".view-section").forEach((sec) => {
+        sec.classList.toggle("active", sec.id === "view-overview");
+      });
+    } else {
+      navigate(hash);
+    }
   } catch (err) {
     console.error("Initialization error:", err);
+    const tbody = document.getElementById("overview-matches-tbody");
+    if (tbody) {
+      tbody.innerHTML = `<tr><td colspan="7" style="color: var(--red-light);">加载数据失败，请确认本地后端服务已启动后刷新页面。</td></tr>`;
+    }
   }
 }
 
@@ -100,76 +176,78 @@ function populateTeamSelects() {
   const scoutSelect = document.getElementById("scout-team-select");
   const blueSelect = document.getElementById("draft-blue-team");
   const redSelect = document.getElementById("draft-red-team");
-
   if (!scoutSelect || !blueSelect || !redSelect) return;
 
   const options = state.teams
-    .map((t) => `<option value="${t.id}">${t.name} (${t.style})</option>`)
+    .map((t) => `<option value="${escapeHTML(t.id)}">${escapeHTML(t.name)} (${escapeHTML(STYLE_LABELS[t.style] || t.style)})</option>`)
     .join("");
 
   scoutSelect.innerHTML = options;
   blueSelect.innerHTML = options;
   redSelect.innerHTML = options;
-
-  if (state.teams.length > 1) {
-    redSelect.selectedIndex = 1;
-  }
+  if (state.teams.length > 1) redSelect.selectedIndex = 1;
 }
 
 // -------------------------------------------------------------
 // View 1: Overview
 // -------------------------------------------------------------
+function renderOverviewData(matches, stats) {
+  const setTxt = (id, val) => {
+    const el = document.getElementById(id);
+    if (el) el.innerText = val;
+  };
+  setTxt("stat-teams", stats.team_count);
+  setTxt("stat-players", stats.player_count);
+  setTxt("stat-champions", stats.champion_count);
+  setTxt("stat-matches", stats.match_count);
+  setTxt("stat-series", stats.series_count);
+
+  const tbody = document.getElementById("overview-matches-tbody");
+  if (!tbody) return;
+
+  if (!matches || matches.length === 0) {
+    tbody.innerHTML = `<tr><td colspan="7" style="color: var(--text-muted); text-align: center; padding: 24px;">暂无历史对局记录。</td></tr>`;
+    return;
+  }
+
+  tbody.innerHTML = matches
+    .map((m) => {
+      const team = state.teams.find((t) => t.id === m.team_id) || { name: m.team_id };
+      const opp = state.teams.find((t) => t.id === m.opponent_id) || { name: m.opponent_id };
+      const isWin = m.result === "win";
+      const dateStr = (m.played_at || "-").split(" ")[0];
+      return `
+        <tr>
+          <td style="color: var(--text-muted);">${escapeHTML(dateStr)}</td>
+          <td><strong>${escapeHTML(team.name)}</strong></td>
+          <td>${escapeHTML(opp.name)}</td>
+          <td><span class="badge ${isWin ? "badge-green" : "badge-red"}">${isWin ? "胜" : "负"}</span></td>
+          <td>${Number(m.duration_minutes).toFixed(1)} min</td>
+          <td>${renderObjectiveChips(m.objectives || {})}</td>
+          <td><button type="button" class="table-action-btn" onclick="quickScoutTeam('${escapeHTML(m.team_id)}')">侦察主队</button></td>
+        </tr>
+      `;
+    })
+    .join("");
+}
+
 async function loadOverview() {
   try {
     const [matches, stats] = await Promise.all([api.getMatches("", 10), api.getStats()]);
-
-    document.getElementById("stat-teams").innerText = stats.team_count;
-    document.getElementById("stat-players").innerText = stats.player_count;
-    document.getElementById("stat-champions").innerText = stats.champion_count;
-    document.getElementById("stat-matches").innerText = stats.match_count;
-    document.getElementById("stat-series").innerText = stats.series_count;
-
-    const tbody = document.getElementById("overview-matches-tbody");
-    if (!tbody) return;
-
-    tbody.innerHTML = matches
-      .map((m) => {
-        const team = state.teams.find((t) => t.id === m.team_id) || { name: m.team_id };
-        const opp = state.teams.find((t) => t.id === m.opponent_id) || { name: m.opponent_id };
-        const isWin = m.result === "win";
-        const objs = m.objectives || {};
-
-        return `
-        <tr>
-          <td>${m.played_at || "-"}</td>
-          <td><strong>${team.name}</strong></td>
-          <td>${opp.name}</td>
-          <td><span class="badge ${isWin ? "badge-green" : "badge-red"}">${isWin ? "胜" : "负"}</span></td>
-          <td>${m.duration_minutes} 分钟</td>
-          <td>🐉 ${objs.dragons || 0} / 👾 ${objs.barons || 0}</td>
-        </tr>
-      `;
-      })
-      .join("");
+    renderOverviewData(matches, stats);
   } catch (err) {
     console.error(err);
   }
-}
-
-function escapeHTML(value) {
-  return String(value ?? "").replace(/[&<>"']/g, (character) => ({
-    "&": "&amp;",
-    "<": "&lt;",
-    ">": "&gt;",
-    '"': "&quot;",
-    "'": "&#39;",
-  })[character]);
 }
 
 // -------------------------------------------------------------
 // View 2: Teams
 // -------------------------------------------------------------
 async function loadTeams(filterStyle = "") {
+  document.querySelectorAll(".team-filter-btn").forEach((btn) => {
+    btn.classList.toggle("active", (btn.dataset.style || "") === filterStyle);
+  });
+
   try {
     const teams = await api.getTeams(filterStyle);
     const container = document.getElementById("teams-grid-container");
@@ -178,20 +256,19 @@ async function loadTeams(filterStyle = "") {
     container.innerHTML = teams
       .map(
         (t) => `
-      <div class="team-card" onclick="openTeamModal('${t.id}')">
+      <div class="team-card" role="button" tabindex="0" onclick="openTeamModal('${escapeHTML(t.id)}')" onkeydown="if(event.key==='Enter'||event.key===' '){event.preventDefault();openTeamModal('${escapeHTML(t.id)}');}">
         <div class="team-card-header">
           <div>
-            <div class="team-name">${t.name}</div>
-            <div class="team-region">${t.region}</div>
+            <div class="team-name">${escapeHTML(t.name)}</div>
+            <div class="team-region">${escapeHTML(t.region)}</div>
           </div>
-          <span class="badge badge-blue">${t.style}</span>
+          <span class="badge badge-blue">${escapeHTML(STYLE_LABELS[t.style] || t.style)}</span>
         </div>
-        <div style="font-size: 13px; color: var(--text-muted); display: flex; flex-direction: column; gap: 4px;">
-          <div>胜率：<strong style="color: var(--text-main);">${Math.round(t.win_rate * 100)}%</strong></div>
-          <div>场均时长：${t.avg_game_minutes} 分钟</div>
-          <div>一血率：${Math.round(t.first_blood_rate * 100)}% | 场均视野：${t.avg_vision_score}</div>
-          <div style="margin-top: 6px; font-size: 12px; color: var(--accent);">点击查看选手名单与近况 ➔</div>
+        <div class="team-meta-list">
+          <div>胜率：<strong style="color: var(--text-main);">${Math.round(t.win_rate * 100)}%</strong> · 场均 ${t.avg_game_minutes} min</div>
+          <div>一血率：${Math.round(t.first_blood_rate * 100)}% · 场均视野：${t.avg_vision_score}</div>
         </div>
+        <div class="team-card-link">查看选手名单与近况 ${SVG_ICONS.chevronRight}</div>
       </div>
     `
       )
@@ -206,7 +283,7 @@ async function openTeamModal(teamId) {
     const team = await api.getTeamDetail(teamId);
     state.activeTeamModal = team;
 
-    document.getElementById("modal-team-name").innerText = `${team.name} (${team.style})`;
+    document.getElementById("modal-team-name").innerText = `${team.name} · ${STYLE_LABELS[team.style] || team.style}`;
     document.getElementById("modal-team-stats").innerText = `胜率 ${Math.round(team.win_rate * 100)}% | 场均时长 ${team.avg_game_minutes}m | 视野分 ${team.avg_vision_score}`;
 
     renderTeamStyleRadar(team);
@@ -239,14 +316,13 @@ async function openTeamModal(teamId) {
               const oppId = isHome ? m.opponent_id : m.team_id;
               const opp = state.teams.find((t) => t.id === oppId) || { name: oppId };
               const teamWon = isHome ? m.result === "win" : m.result === "loss";
-              const objs = m.objectives || {};
               return `
                 <tr>
-                  <td>${escapeHTML(m.played_at || "-")}</td>
+                  <td>${escapeHTML((m.played_at || "-").split(" ")[0])}</td>
                   <td>${escapeHTML(opp.name)}</td>
                   <td><span class="badge ${teamWon ? "badge-green" : "badge-red"}">${teamWon ? "胜" : "负"}</span></td>
-                  <td>${m.duration_minutes} 分钟</td>
-                  <td>🐉 ${objs.dragons || 0} / 👾 ${objs.barons || 0}</td>
+                  <td>${Number(m.duration_minutes).toFixed(1)} min</td>
+                  <td>${renderObjectiveChips(m.objectives || {})}</td>
                 </tr>
               `;
             })
@@ -263,16 +339,16 @@ async function openTeamModal(teamId) {
 function renderTeamStyleRadar(team) {
   const descEl = document.getElementById("modal-style-desc");
   const obj = team.objective_rates || {};
-  const styleLabels = {
+  const styleDesc = {
     "early-aggression": "前期进攻型：高频入侵与前期越塔，强调前 15 分钟建立经济领先并控下小龙与先锋。",
     "late-macro": "运营后期型：稳健发育与视野压制，擅长 25 分钟后大龙拉扯与高胜率团战收割。",
-    "skirmish": "打架乱战型：高频率小规模接团，一血参与率高，通过连续滚雪球压缩比赛时长。",
+    skirmish: "打架乱战型：高频率小规模接团，一血参与率高，通过连续滚雪球压缩比赛时长。",
   };
   if (descEl) {
     descEl.innerHTML = `
-      <div style="margin-bottom: 8px; color: var(--text-main); font-weight: 600;">${escapeHTML(styleLabels[team.style] || `风格标签：${team.style}`)}</div>
-      <div>• 一血侵略率：<strong>${Math.round((team.first_blood_rate || 0) * 100)}%</strong> · 场均视野分：<strong>${team.avg_vision_score}</strong></div>
-      <div>• 资源控制：小龙 <strong>${Math.round((obj.dragon || 0) * 100)}%</strong> / 先锋 <strong>${Math.round((obj.herald || 0) * 100)}%</strong> / 男爵 <strong>${Math.round((obj.baron || 0) * 100)}%</strong></div>
+      <div style="margin-bottom: 8px; color: var(--text-main); font-weight: 600;">${escapeHTML(styleDesc[team.style] || `风格标签：${team.style}`)}</div>
+      <div>一血侵略率：<strong style="color: var(--text-main);">${Math.round((team.first_blood_rate || 0) * 100)}%</strong> · 场均视野分：<strong style="color: var(--text-main);">${team.avg_vision_score}</strong></div>
+      <div>资源控制：小龙 <strong style="color: var(--text-main);">${Math.round((obj.dragon || 0) * 100)}%</strong> / 先锋 <strong style="color: var(--text-main);">${Math.round((obj.herald || 0) * 100)}%</strong> / 男爵 <strong style="color: var(--text-main);">${Math.round((obj.baron || 0) * 100)}%</strong></div>
     `;
   }
 
@@ -295,8 +371,7 @@ function renderTeamStyleRadar(team) {
     { label: "视野", val: Math.min(1, Math.max(0.1, (team.avg_vision_score || 70) / 100)) },
   ];
 
-  // Grid rings
-  ctx.strokeStyle = "#23314d";
+  ctx.strokeStyle = "#22304a";
   ctx.lineWidth = 1;
   [0.4, 0.7, 1.0].forEach((scale) => {
     ctx.beginPath();
@@ -311,9 +386,8 @@ function renderTeamStyleRadar(team) {
     ctx.stroke();
   });
 
-  // Axis lines & labels
   ctx.fillStyle = "#94a3b8";
-  ctx.font = "11px sans-serif";
+  ctx.font = "12px sans-serif";
   ctx.textAlign = "center";
   axes.forEach((ax, idx) => {
     const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / axes.length;
@@ -324,12 +398,11 @@ function renderTeamStyleRadar(team) {
     ctx.lineTo(xEnd, yEnd);
     ctx.stroke();
 
-    const lx = cx + Math.cos(angle) * (radius + 16);
-    const ly = cy + Math.sin(angle) * (radius + 16) + 4;
+    const lx = cx + Math.cos(angle) * (radius + 17);
+    const ly = cy + Math.sin(angle) * (radius + 17) + 4;
     ctx.fillText(ax.label, lx, ly);
   });
 
-  // Data polygon
   ctx.beginPath();
   axes.forEach((ax, idx) => {
     const angle = -Math.PI / 2 + (idx * 2 * Math.PI) / axes.length;
@@ -339,15 +412,16 @@ function renderTeamStyleRadar(team) {
     else ctx.lineTo(x, y);
   });
   ctx.closePath();
-  ctx.fillStyle = "rgba(6, 182, 212, 0.25)";
+  ctx.fillStyle = "rgba(14, 165, 183, 0.22)";
   ctx.fill();
-  ctx.strokeStyle = "#06b6d4";
+  ctx.strokeStyle = "#38c5d6";
   ctx.lineWidth = 2;
   ctx.stroke();
 }
 
 function closeTeamModal() {
-  document.getElementById("team-detail-modal").classList.remove("active");
+  const modal = document.getElementById("team-detail-modal");
+  if (modal) modal.classList.remove("active");
 }
 
 // -------------------------------------------------------------
@@ -365,7 +439,6 @@ function setupScoutView() {
 async function fetchScoutReport() {
   const teamId = document.getElementById("scout-team-select").value;
   const matchesCount = parseInt(document.getElementById("scout-matches-count").value, 10) || 5;
-
   if (!teamId) {
     showToast("请先选择要侦察的战队", "error");
     return;
@@ -374,7 +447,7 @@ async function fetchScoutReport() {
   try {
     const report = await api.getScoutReport(teamId, matchesCount);
     renderScoutReport(report);
-    showToast(`成功生成 ${report.team_name} 宏观侦察报告`, "success");
+    showToast(`已生成 ${report.team_name} 宏观侦察报告`, "success");
   } catch (err) {
     console.error(err);
   }
@@ -396,43 +469,53 @@ async function exportScoutReport() {
 }
 
 function renderScoutReport(report) {
+  const empty = document.getElementById("scout-empty-notice");
+  if (empty) empty.style.display = "none";
   document.getElementById("scout-result-panel").style.display = "block";
+
   const compPrefEl = document.getElementById("scout-comp-pref");
   if (compPrefEl) compPrefEl.innerText = report.comp_preference || "--";
   document.getElementById("scout-summary-text").innerText = report.style_summary || "暂无风格总结";
 
-  document.getElementById("scout-stat-gold15").innerText = `${report.gold_diff_at_15 > 0 ? "+" : ""}${report.gold_diff_at_15}`;
-  document.getElementById("scout-stat-gold15").style.color = report.gold_diff_at_15 >= 0 ? "var(--success)" : "var(--danger)";
+  const goldEl = document.getElementById("scout-stat-gold15");
+  goldEl.innerText = `${report.gold_diff_at_15 > 0 ? "+" : ""}${report.gold_diff_at_15}`;
+  goldEl.style.color = report.gold_diff_at_15 >= 0 ? "var(--success-light)" : "var(--red-light)";
 
   document.getElementById("scout-stat-vision").innerText = report.avg_vision_score;
   document.getElementById("scout-stat-fb").innerText = `${Math.round(report.first_blood_rate * 100)}%`;
   document.getElementById("scout-stat-analyzed").innerText = `${report.matches_analyzed} 场`;
 
-  // Objective bars
   const objs = report.objective_rates || {};
   document.getElementById("bar-dragon").style.width = `${Math.round((objs.dragon || 0) * 100)}%`;
   document.getElementById("label-dragon").innerText = `${Math.round((objs.dragon || 0) * 100)}%`;
-
   document.getElementById("bar-herald").style.width = `${Math.round((objs.herald || 0) * 100)}%`;
   document.getElementById("label-herald").innerText = `${Math.round((objs.herald || 0) * 100)}%`;
-
   document.getElementById("bar-baron").style.width = `${Math.round((objs.baron || 0) * 100)}%`;
   document.getElementById("label-baron").innerText = `${Math.round((objs.baron || 0) * 100)}%`;
 
-  // Draw Gold Diff Canvas Chart
+  const timelineBadge = document.getElementById("scout-timeline-badge");
+  if (timelineBadge) {
+    if (report.objective_timeline_is_estimated) {
+      timelineBadge.className = "badge badge-gold";
+      timelineBadge.innerText = "包含估算时点 (旧记录补全)";
+    } else {
+      timelineBadge.className = "badge badge-muted";
+      timelineBadge.innerText = "内置样例存储时点";
+    }
+  }
+
   drawGoldDiffCurve(report.gold_diff_curve || []);
   renderObjectiveTimeline(report.objective_timeline || []);
 
-  // Champion Preferences
   const prefTbody = document.getElementById("scout-prefs-tbody");
   prefTbody.innerHTML = (report.champion_preferences || [])
     .map(
       (c) => `
     <tr>
-      <td><span class="badge badge-blue">${c.role}</span></td>
-      <td><strong>${c.champion}</strong></td>
+      <td><span class="badge badge-blue">${escapeHTML(c.role)}</span></td>
+      <td><strong>${escapeHTML(c.champion)}</strong></td>
       <td>${Math.round(c.pick_rate * 100)}%</td>
-      <td><div style="width: 120px; background: #23314d; height: 6px; border-radius: 3px; overflow: hidden;"><div style="width: ${Math.round(c.pick_rate * 100)}%; background: var(--accent); height: 100%;"></div></div></td>
+      <td><div style="width: 140px; background: var(--bg-inset); height: 7px; border-radius: 4px; overflow: hidden;"><div style="width: ${Math.round(c.pick_rate * 100)}%; background: var(--accent); height: 100%;"></div></div></td>
     </tr>
   `
     )
@@ -443,11 +526,10 @@ function renderObjectiveTimeline(matches) {
   const container = document.getElementById("scout-objective-timeline");
   if (!container) return;
   if (!matches.length) {
-    container.innerHTML = '<div style="color: var(--text-muted);">当前样本没有可显示的目标事件时间点。</div>';
+    container.innerHTML = '<div style="color: var(--text-muted); font-size: 13px;">当前样本没有可显示的目标事件时间点。</div>';
     return;
   }
 
-  const objectiveIcons = { dragon: "🐉", herald: "🛡️", baron: "👾" };
   container.innerHTML = matches
     .map((match) => {
       const duration = Math.max(1, Number(match.duration_minutes) || 1);
@@ -456,22 +538,23 @@ function renderObjectiveTimeline(matches) {
           const minute = Math.max(0, Math.min(duration, Number(event.minute) || 0));
           const position = (minute / duration) * 100;
           const objectiveName = { dragon: "小龙", herald: "先锋", baron: "男爵" }[event.objective] || event.objective;
-          const color = event.is_target_team ? "var(--blue-team)" : "var(--red-team)";
-          const label = `${minute} 分钟 · ${event.team_name} 获得${objectiveName}`;
-          return `<span title="${escapeHTML(label)}" style="position: absolute; left: ${position}%; top: ${2 + (index % 2) * 20}px; transform: translateX(-50%); width: 23px; height: 23px; display: grid; place-items: center; border-radius: 50%; border: 1px solid ${color}; background: var(--bg-card); font-size: 13px;">${objectiveIcons[event.objective] || "●"}</span>`;
+          const color = event.is_target_team ? "var(--blue-light)" : "var(--red-light)";
+          const label = `${minute} 分钟 · ${event.team_name} 获得${objectiveName}${event.estimated ? " (估算)" : ""}`;
+          const iconSvg = SVG_ICONS[event.objective] || "";
+          return `<span title="${escapeHTML(label)}" style="position: absolute; left: ${position}%; top: ${2 + (index % 2) * 22}px; transform: translateX(-50%); width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1.5px solid ${color}; background: var(--bg-inset); color: ${color};">${iconSvg}</span>`;
         })
         .join("");
       return `
-        <div style="padding: 10px 0; border-bottom: 1px solid var(--border-color);">
+        <div style="padding: 10px 0; border-bottom: 1px solid var(--border-subtle);">
           <div style="display: flex; justify-content: space-between; gap: 12px; font-size: 12px; color: var(--text-muted);">
             <strong style="color: var(--text-main);">${escapeHTML(match.match_id)} · 对阵 ${escapeHTML(match.opponent_name)}</strong>
-            <span>${escapeHTML(match.played_at || "")} · ${duration.toFixed(1)} 分钟</span>
+            <span class="tabular">${escapeHTML((match.played_at || "").split(" ")[0])} · ${duration.toFixed(1)} min</span>
           </div>
-          <div style="position: relative; height: 50px; margin: 8px 12px 0;">
-            <div style="position: absolute; top: 25px; left: 0; right: 0; height: 2px; background: var(--border-color);"></div>
+          <div style="position: relative; height: 54px; margin: 8px 12px 0;">
+            <div style="position: absolute; top: 26px; left: 0; right: 0; height: 2px; background: var(--border-color);"></div>
             ${markers}
-            <span style="position: absolute; top: 32px; left: 0; font-size: 10px; color: var(--text-muted);">0m</span>
-            <span style="position: absolute; top: 32px; right: 0; font-size: 10px; color: var(--text-muted);">${duration.toFixed(0)}m</span>
+            <span class="tabular" style="position: absolute; top: 34px; left: 0; font-size: 11px; color: var(--text-dim);">0m</span>
+            <span class="tabular" style="position: absolute; top: 34px; right: 0; font-size: 11px; color: var(--text-dim);">${duration.toFixed(0)}m</span>
           </div>
         </div>
       `;
@@ -485,21 +568,19 @@ function drawGoldDiffCurve(curveData) {
   const ctx = canvas.getContext("2d");
   const width = canvas.width;
   const height = canvas.height;
-
   ctx.clearRect(0, 0, width, height);
 
   if (!curveData || curveData.length === 0) {
-    ctx.fillStyle = "#64748b";
+    ctx.fillStyle = "#6e8098";
     ctx.font = "14px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("暂无经济曲线数据", width / 2, height / 2);
     return;
   }
 
-  const padding = 40;
+  const padding = 44;
   const zeroY = height / 2;
 
-  // Draw Zero Line
   ctx.strokeStyle = "#334155";
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
@@ -509,24 +590,19 @@ function drawGoldDiffCurve(curveData) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  // Labels for Zero
-  ctx.fillStyle = "#64748b";
+  ctx.fillStyle = "#6e8098";
   ctx.font = "11px sans-serif";
   ctx.textAlign = "right";
-  ctx.fillText("0 差额", padding - 6, zeroY + 4);
+  ctx.fillText("0", padding - 8, zeroY + 4);
 
-  const maxDiff = Math.max(
-    2000,
-    ...curveData.map((d) => Math.abs(d.diff))
-  );
+  const maxDiff = Math.max(2000, ...curveData.map((d) => Math.abs(d.diff)));
+  const points = curveData.map((pt, idx) => ({
+    x: padding + (idx / Math.max(1, curveData.length - 1)) * (width - 2 * padding),
+    y: zeroY - (pt.diff / maxDiff) * (height / 2 - padding),
+    diff: pt.diff,
+    minute: pt.minute,
+  }));
 
-  const points = curveData.map((pt, idx) => {
-    const x = padding + (idx / Math.max(1, curveData.length - 1)) * (width - 2 * padding);
-    const y = zeroY - (pt.diff / maxDiff) * (height / 2 - padding);
-    return { x, y, diff: pt.diff, minute: pt.minute };
-  });
-
-  // Draw filled area
   ctx.beginPath();
   ctx.moveTo(points[0].x, zeroY);
   points.forEach((p) => ctx.lineTo(p.x, p.y));
@@ -536,42 +612,35 @@ function drawGoldDiffCurve(curveData) {
   const isLeading = points[points.length - 1].diff >= 0;
   const grad = ctx.createLinearGradient(0, 0, 0, height);
   if (isLeading) {
-    grad.addColorStop(0, "rgba(16, 185, 129, 0.25)");
+    grad.addColorStop(0, "rgba(16, 185, 129, 0.22)");
     grad.addColorStop(1, "rgba(16, 185, 129, 0.0)");
   } else {
-    grad.addColorStop(0, "rgba(239, 68, 68, 0.0)");
-    grad.addColorStop(1, "rgba(239, 68, 68, 0.25)");
+    grad.addColorStop(0, "rgba(225, 73, 73, 0.0)");
+    grad.addColorStop(1, "rgba(225, 73, 73, 0.22)");
   }
   ctx.fillStyle = grad;
   ctx.fill();
 
-  // Draw line
   ctx.beginPath();
-  ctx.strokeStyle = isLeading ? "#10b981" : "#ef4444";
-  ctx.lineWidth = 3;
-  points.forEach((p, idx) => {
-    if (idx === 0) ctx.moveTo(p.x, p.y);
-    else ctx.lineTo(p.x, p.y);
-  });
+  ctx.strokeStyle = isLeading ? "#10b981" : "#e14949";
+  ctx.lineWidth = 2.5;
+  points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.stroke();
 
-  // Draw point circles & minute labels
   points.forEach((p) => {
     ctx.beginPath();
     ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = "#fff";
+    ctx.fillStyle = "#0a0d14";
     ctx.fill();
-    ctx.strokeStyle = isLeading ? "#10b981" : "#ef4444";
+    ctx.strokeStyle = isLeading ? "#10b981" : "#e14949";
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    // Text diff
     ctx.fillStyle = p.diff >= 0 ? "#34d399" : "#f87171";
     ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(`${p.diff > 0 ? "+" : ""}${p.diff}`, p.x, p.y - 10);
 
-    // Minute label
     ctx.fillStyle = "#94a3b8";
     ctx.font = "11px sans-serif";
     ctx.fillText(`${p.minute}m`, p.x, zeroY + 18);
@@ -596,9 +665,9 @@ async function startNewDraft() {
     const draft = await api.createDraft(blueId, redId, seriesType, seriesName);
     state.currentDraft = draft;
     await refreshDraftResumeList();
-    showToast(`选角系列赛 (${seriesType}) 创建成功！`, "success");
+    showToast(`选角系列赛 (${seriesType}) 创建成功`, "success");
     renderDraftView();
-    fetchDraftRecommendations();
+    refreshDraftInsights();
   } catch (err) {
     console.error(err);
   }
@@ -610,9 +679,7 @@ async function loadDraftView() {
     const activeDraft = state.openDrafts.find((draft) => draft.id === state.currentDraft?.id) || state.openDrafts[0];
     state.currentDraft = activeDraft ? await api.getDraft(activeDraft.id) : null;
     renderDraftView();
-    if (state.currentDraft && !state.currentDraft.game_completed) {
-      fetchDraftRecommendations();
-    }
+    if (state.currentDraft) refreshDraftInsights();
   } catch (err) {
     console.error(err);
   }
@@ -627,7 +694,7 @@ function renderDraftResumeSelector() {
   const panel = document.getElementById("draft-resume-panel");
   const select = document.getElementById("draft-resume-select");
   if (!panel || !select) return;
-  panel.style.display = state.openDrafts.length ? "block" : "none";
+  panel.style.display = state.openDrafts.length ? "flex" : "none";
   document.getElementById("draft-resume-count").innerText = `${state.openDrafts.length} 场`;
   select.innerHTML = state.openDrafts
     .map((draft) => {
@@ -646,10 +713,76 @@ async function resumeSelectedDraft() {
   try {
     state.currentDraft = await api.getDraft(draftId);
     renderDraftView();
-    fetchDraftRecommendations();
+    refreshDraftInsights();
     showToast("已恢复系列赛选角进度", "success");
   } catch (err) {
     console.error(err);
+  }
+}
+
+async function refreshDraftInsights() {
+  const draft = state.currentDraft;
+  if (!draft) return;
+  await fetchDraftAnalysis();
+  if (!draft.game_completed && draft.status !== "completed") {
+    await fetchDraftRecommendations();
+  }
+}
+
+async function fetchDraftAnalysis() {
+  const draft = state.currentDraft;
+  if (!draft) return;
+  try {
+    const analysis = await api.getDraftAnalysis(draft.id);
+    state.draftAnalysis = analysis;
+    renderDraftAnalysis(analysis);
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function renderDraftAnalysis(analysis) {
+  if (!analysis) return;
+  const blueWr = Math.round((analysis.blue.matchup_winrate || 0.5) * 100);
+  const redWr = 100 - blueWr;
+  const blueEdge = (analysis.blue.edge_score * 100).toFixed(1);
+  const redEdge = (analysis.red.edge_score * 100).toFixed(1);
+
+  document.getElementById("edge-blue-label").innerText = `蓝方综合 ${blueEdge} · 对阵胜率 ${blueWr}%`;
+  document.getElementById("edge-red-label").innerText = `红方综合 ${redEdge} · 对阵胜率 ${redWr}%`;
+  document.getElementById("edge-blue-metrics").innerText =
+    `协同 ${analysis.blue.ally_synergy >= 0 ? "+" : ""}${analysis.blue.ally_synergy.toFixed(2)} · 克制 ${analysis.blue.counter_delta >= 0 ? "+" : ""}${analysis.blue.counter_delta.toFixed(2)} · 绝活 ${analysis.blue.comfort_hits}`;
+  document.getElementById("edge-red-metrics").innerText =
+    `协同 ${analysis.red.ally_synergy >= 0 ? "+" : ""}${analysis.red.ally_synergy.toFixed(2)} · 克制 ${analysis.red.counter_delta >= 0 ? "+" : ""}${analysis.red.counter_delta.toFixed(2)} · 绝活 ${analysis.red.comfort_hits}`;
+
+  const bar = document.getElementById("edge-bar-blue");
+  if (bar) {
+    const blueShare = Math.min(90, Math.max(10, 50 + (analysis.edge_diff || 0) * 180));
+    bar.style.width = `${blueShare}%`;
+  }
+
+  const badge = document.getElementById("edge-favored-badge");
+  if (badge) {
+    if (analysis.favored_side === "blue") {
+      badge.className = "badge badge-blue";
+      badge.innerText = "蓝方阵容占优";
+    } else if (analysis.favored_side === "red") {
+      badge.className = "badge badge-red";
+      badge.innerText = "红方阵容占优";
+    } else {
+      badge.className = "badge badge-muted";
+      badge.innerText = "双方均势";
+    }
+  }
+
+  const poolHealth = document.getElementById("fearless-pool-health");
+  if (poolHealth && Array.isArray(analysis.fearless_pool)) {
+    poolHealth.innerHTML = analysis.fearless_pool
+      .map((item) => {
+        const cls = item.scarcity ? "badge-red" : "badge-muted";
+        return `<span class="badge ${cls} tabular" title="全局锁定 ${item.series_locked} / 本局已用 ${item.current_used}">${escapeHTML(item.role)} 剩 ${item.available}</span>`;
+      })
+      .join("");
   }
 }
 
@@ -672,13 +805,16 @@ async function renderDraftView() {
   const draftSelect = document.getElementById("draft-series-type");
   if (draftSelect) draftSelect.value = draft.series_type;
 
-  // Header info
   document.getElementById("draft-blue-name").innerText = draft.blue_team_name;
   document.getElementById("draft-red-name").innerText = draft.red_team_name;
   document.getElementById("draft-score-display").innerText = `${draft.blue_score} : ${draft.red_score}`;
   document.getElementById("draft-series-meta").innerText = `${draft.series_type} · Game ${draft.current_game}`;
 
-  // Current turn banner
+  const undoBtn = document.getElementById("draft-undo-btn");
+  if (undoBtn) {
+    undoBtn.disabled = draft.status === "completed" || draft.current_turn_index <= 0;
+  }
+
   const turnBanner = document.getElementById("draft-turn-banner");
   const turnPulse = document.getElementById("turn-pulse");
   const turnText = document.getElementById("turn-label-text");
@@ -692,7 +828,7 @@ async function renderDraftView() {
   } else if (draft.game_completed) {
     turnBanner.className = "turn-banner";
     turnPulse.style.display = "none";
-    turnText.innerText = `本局选角完成！请结算胜者并进入下一局`;
+    turnText.innerText = "本局选角完成，请结算胜者并进入下一局";
     nextGameBtn.style.display = "flex";
   } else if (draft.current_turn) {
     nextGameBtn.style.display = "none";
@@ -703,18 +839,14 @@ async function renderDraftView() {
     turnText.innerText = `轮次 ${ct.index + 1}/20: ${ct.label}`;
   }
 
-  // Render Slots
   const currGame = draft.games[draft.games.length - 1];
   renderBanSlots("blue-bans-row", currGame.blue_bans, 5);
   renderBanSlots("red-bans-row", currGame.red_bans, 5);
   renderPickSlots("blue-picks-list", currGame.blue_picks, "blue");
   renderPickSlots("red-picks-list", currGame.red_picks, "red");
 
-  // Render Fearless Strip & Series History Strip
   renderFearlessLockedStrip(draft.series_picked_champions || []);
   renderDraftSeriesHistoryStrip(draft);
-
-  // Render Champions Pool
   renderChampionsPool();
 }
 
@@ -735,10 +867,10 @@ function renderDraftSeriesHistoryStrip(draft) {
       const bluePicks = (game.blue_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       const redPicks = (game.red_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       return `
-        <div style="flex: 1; min-width: 220px; background: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 6px; padding: 8px 10px; font-size: 12px;">
+        <div style="flex: 1; min-width: 220px; background: var(--bg-inset); border: 1px solid var(--border-color); border-radius: 7px; padding: 8px 11px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
             <strong>Game ${game.game_number}</strong>
-            <span class="badge ${badgeClass}" style="font-size: 10px; padding: 1px 6px;">${winnerLabel}</span>
+            <span class="badge ${badgeClass}">${winnerLabel}</span>
           </div>
           <div style="color: var(--blue-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">蓝: ${escapeHTML(bluePicks)}</div>
           <div style="color: var(--red-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">红: ${escapeHTML(redPicks)}</div>
@@ -755,7 +887,7 @@ function renderBanSlots(containerId, bansList, count) {
   for (let i = 0; i < count; i++) {
     const ban = bansList[i];
     if (ban) {
-      html += `<div class="ban-slot filled" title="${ban.champion_name}">${ban.champion_name}</div>`;
+      html += `<div class="ban-slot filled" title="${escapeHTML(ban.champion_name)}">${escapeHTML(ban.champion_name)}</div>`;
     } else {
       html += `<div class="ban-slot">Ban ${i + 1}</div>`;
     }
@@ -775,13 +907,13 @@ function renderPickSlots(containerId, picksList, side) {
     const pick = picksList[i];
     if (pick) {
       const champ = state.champions.find((c) => c.id === pick.champion_id) || {};
-      const color = champ.avatar_color || (side === "blue" ? "#3b82f6" : "#ef4444");
+      const color = champ.avatar_color || (side === "blue" ? "#2563eb" : "#dc2626");
       html += `
         <div class="pick-slot filled ${side}">
-          <div class="slot-avatar" style="background-color: ${color};">${champ.name ? champ.name.substring(0, 2) : "P"}</div>
+          <div class="slot-avatar" style="background-color: ${color};">${escapeHTML(champ.name ? champ.name.substring(0, 2) : "P")}</div>
           <div class="slot-info">
-            <div class="slot-champ-name">${pick.champion_name}</div>
-            <div class="slot-role-label">${pick.role || roles[i]}</div>
+            <div class="slot-champ-name">${escapeHTML(pick.champion_name)}</div>
+            <div class="slot-role-label">${escapeHTML(pick.role || roles[i])}</div>
           </div>
         </div>
       `;
@@ -790,9 +922,9 @@ function renderPickSlots(containerId, picksList, side) {
       emptyIdx += 1;
       html += `
         <div class="pick-slot">
-          <div class="slot-avatar" style="background-color: #23314d; color: #64748b;">${i + 1}</div>
+          <div class="slot-avatar" style="background-color: #1f2b42; color: var(--text-dim);">${i + 1}</div>
           <div class="slot-info">
-            <div class="slot-champ-name" style="color: var(--text-dim); font-size: 13px;">等待 Pick</div>
+            <div class="slot-champ-name" style="color: var(--text-dim);">等待 Pick</div>
             <div class="slot-role-label">${nextRole}</div>
           </div>
         </div>
@@ -806,7 +938,6 @@ function renderFearlessLockedStrip(seriesPicked) {
   const strip = document.getElementById("fearless-locked-strip");
   const countBadge = document.getElementById("fearless-locked-count");
   if (!strip) return;
-
   if (countBadge) countBadge.innerText = `${seriesPicked.length} 位`;
 
   if (seriesPicked.length === 0) {
@@ -817,7 +948,7 @@ function renderFearlessLockedStrip(seriesPicked) {
   strip.innerHTML = seriesPicked
     .map((cid) => {
       const champ = state.champions.find((c) => c.id === cid) || { name: cid };
-      return `<span class="badge badge-red" style="font-size: 11px;">🔒 ${champ.name}</span>`;
+      return `<span class="badge badge-red">${SVG_ICONS.lock} ${escapeHTML(champ.name)}</span>`;
     })
     .join(" ");
 }
@@ -875,19 +1006,22 @@ function renderChampionsPool() {
         cardClass += " disabled";
       } else if (isFearlessLocked && currentAction === "pick") {
         cardClass += " fearless-locked";
-        lockTag = `<span class="fearless-lock-tag">已选</span>`;
+        lockTag = `<span class="fearless-lock-tag">已锁</span>`;
+      } else if (isFearlessLocked && currentAction === "ban") {
+        lockTag = `<span class="fearless-lock-tag" style="background: var(--gold); color: #0a0d14;">已选</span>`;
+        onClickAttr = `onclick="onChampionClick('${escapeHTML(c.id)}')"`;
       } else {
-        onClickAttr = `onclick="onChampionClick('${c.id}')"`;
+        onClickAttr = `onclick="onChampionClick('${escapeHTML(c.id)}')"`;
       }
 
       return `
-        <div class="${cardClass}" ${onClickAttr} title="${c.name} - ${c.title}">
+        <div class="${cardClass}" ${onClickAttr} title="${escapeHTML(c.name)} - ${escapeHTML(c.title)}">
           ${lockTag}
-          <div class="champ-avatar" style="background-color: ${c.avatar_color || "#3b82f6"};">
-            ${c.name.substring(0, 2)}
+          <div class="champ-avatar" style="background-color: ${c.avatar_color || "#2563eb"};">
+            ${escapeHTML(c.name.substring(0, 2))}
           </div>
-          <div class="champ-name">${c.name}</div>
-          <div class="champ-role">${c.role} · ${Math.round(c.win_rate * 100)}%</div>
+          <div class="champ-name">${escapeHTML(c.name)}</div>
+          <div class="champ-role">${escapeHTML(c.role)} · ${Math.round(c.win_rate * 100)}%</div>
         </div>
       `;
     })
@@ -897,36 +1031,86 @@ function renderChampionsPool() {
 async function onChampionClick(championId) {
   const draft = state.currentDraft;
   if (!draft || !draft.current_turn) return;
-
   const ct = draft.current_turn;
   try {
-    let updated;
-    if (ct.action === "ban") {
-      updated = await api.banChampion(draft.id, championId, ct.side);
-    } else {
-      updated = await api.pickChampion(draft.id, championId, ct.side);
-    }
+    const updated = ct.action === "ban"
+      ? await api.banChampion(draft.id, championId, ct.side)
+      : await api.pickChampion(draft.id, championId, ct.side);
     state.currentDraft = updated;
     renderDraftView();
-    if (!updated.game_completed) {
-      fetchDraftRecommendations();
-    }
+    refreshDraftInsights();
   } catch (err) {
     console.error("Action error:", err);
   }
 }
 
+async function undoLastDraftTurn() {
+  const draft = state.currentDraft;
+  if (!draft) return;
+  try {
+    const updated = await api.undoDraftTurn(draft.id);
+    state.currentDraft = updated;
+    showToast("已撤销上一手禁选操作", "info");
+    renderDraftView();
+    refreshDraftInsights();
+  } catch (err) {
+    console.error("Undo error:", err);
+  }
+}
+
+function onRecommendProfileChange(profile) {
+  state.draftRecommendProfile = profile || "balanced";
+  fetchDraftRecommendations();
+}
+
 async function fetchDraftRecommendations() {
   const draft = state.currentDraft;
   if (!draft || draft.game_completed) return;
-
   try {
-    const res = await api.getRecommendations(draft.id);
+    const res = await api.getRecommendations(draft.id, state.draftRecommendProfile);
     state.draftRecommendations = res.recommendations || [];
     renderRecommendations(res);
   } catch (err) {
     console.error(err);
   }
+}
+
+function renderScoreBreakdown(bd) {
+  if (!bd) return "";
+  const items = bd.mode === "ban"
+    ? [
+        { label: "版本威胁", color: "#38c5d6", data: bd.meta_threat },
+        { label: "阻断协同", color: "#60a5fa", data: bd.enemy_synergy },
+        { label: "克制威胁", color: "#f87171", data: bd.counter_threat },
+        { label: "对手绝活", color: "#f0be5b", data: bd.enemy_comfort },
+      ]
+    : [
+        { label: "对阵胜率", color: "#38c5d6", data: bd.winrate },
+        { label: "队伍协同", color: "#60a5fa", data: bd.synergy },
+        { label: "对线克制", color: "#34d399", data: bd.counter },
+        { label: "选手绝活", color: "#f0be5b", data: bd.comfort },
+      ];
+
+  return `
+    <div class="breakdown-grid">
+      ${items.map(({ label, color, data }) => {
+        if (!data) return "";
+        const pct = Math.max(0, Math.min(100, Math.round((data.raw || 0) * 100)));
+        const contrib = Math.round((data.contribution || 0) * 1000) / 10;
+        return `
+          <div class="breakdown-item">
+            <div class="breakdown-label-row">
+              <span>${label}</span>
+              <span>+${contrib.toFixed(1)}</span>
+            </div>
+            <div class="breakdown-bar">
+              <div class="breakdown-fill" style="width: ${pct}%; background-color: ${color};"></div>
+            </div>
+          </div>
+        `;
+      }).join("")}
+    </div>
+  `;
 }
 
 function renderRecommendations(recMeta = null) {
@@ -940,18 +1124,25 @@ function renderRecommendations(recMeta = null) {
     const isBan = recMeta.action === "ban";
     if (modeTitle) {
       modeTitle.innerText = isBan
-        ? "教练 Ban 位封锁推荐 (针对对手绝活与威胁)"
-        : "教练 Pick 位选角推荐 (自动过滤已占位置)";
+        ? "Ban 位封锁推荐 (自动跳过 Fearless 已锁英雄)"
+        : "Pick 位选角推荐 (自动补齐未占位置)";
     }
     if (targetRolesBadge) {
-      const rolesText = (recMeta.target_roles || []).join(" · ") || "全位置";
+      const rolesText = (recMeta.target_roles || []).join(" / ") || "全位置";
       targetRolesBadge.innerText = isBan ? `敌方未选: ${rolesText}` : `我方空缺: ${rolesText}`;
     }
     if (scarcityBadge) {
       const alerts = recMeta.scarcity_alert_roles || [];
-      scarcityBadge.innerText = alerts.length
-        ? `⚠️ 全局BP紧缺位: ${alerts.join(", ")}`
-        : "Top 3 候选与决策理由";
+      if (alerts.length) {
+        scarcityBadge.className = "badge badge-red";
+        scarcityBadge.innerText = `全局BP紧缺位: ${alerts.join(", ")}`;
+      } else if (recMeta.excluded_fearless_count > 0) {
+        scarcityBadge.className = "badge badge-gold";
+        scarcityBadge.innerText = `已排除 ${recMeta.excluded_fearless_count} 位锁定英雄`;
+      } else {
+        scarcityBadge.className = "badge badge-gold";
+        scarcityBadge.innerText = "Top 3 候选与因素拆解";
+      }
     }
   }
 
@@ -965,20 +1156,19 @@ function renderRecommendations(recMeta = null) {
       (r, idx) => `
     <div class="recommend-card">
       <div class="recommend-card-top">
-        <div style="display: flex; align-items: center; gap: 8px;">
+        <div style="display: flex; align-items: center; gap: 7px; flex-wrap: wrap;">
           <span class="badge ${idx === 0 ? "badge-gold" : "badge-blue"}">Top ${idx + 1}</span>
           <strong style="font-size: 15px;">${escapeHTML(r.champion_name)}</strong>
-          <span class="badge badge-blue">${escapeHTML(r.role)}</span>
+          <span class="badge badge-muted">${escapeHTML(r.role)}</span>
         </div>
-        <div style="font-weight: 800; color: var(--gold); font-size: 15px;">
-          ${Math.round(r.score * 100)}分
-        </div>
+        <div class="recommend-score">${(r.score * 100).toFixed(1)}</div>
       </div>
+      ${renderScoreBreakdown(r.score_breakdown)}
       <ul class="recommend-reasons">
         ${r.reasons.map((rs) => `<li>${escapeHTML(rs)}</li>`).join("")}
       </ul>
-      <button class="btn btn-secondary" style="font-size: 12px; padding: 4px 10px; margin-top: 4px;" onclick="onChampionClick('${escapeHTML(r.champion_id)}')">
-        ✓ 一键选入 / 操作
+      <button type="button" class="btn btn-secondary btn-sm" onclick="onChampionClick('${escapeHTML(r.champion_id)}')">
+        ${SVG_ICONS.check} 一键执行
       </button>
     </div>
   `
@@ -989,16 +1179,13 @@ function renderRecommendations(recMeta = null) {
 async function triggerAdvanceNextGame(winnerSide) {
   const draft = state.currentDraft;
   if (!draft) return;
-
   try {
     const updated = await api.advanceNextGame(draft.id, winnerSide);
     state.currentDraft = updated;
     await refreshDraftResumeList();
-    showToast(`成功进入 Game ${updated.current_game}！已开启全局 Fearless 锁定`, "success");
+    showToast(updated.status === "completed" ? "系列赛已完结，可在历史页复盘" : `已进入 Game ${updated.current_game}，全局锁定已更新`, "success");
     renderDraftView();
-    if (!updated.game_completed) {
-      fetchDraftRecommendations();
-    }
+    refreshDraftInsights();
   } catch (err) {
     console.error(err);
   }
@@ -1026,15 +1213,16 @@ async function loadHistoryView(draftId = null) {
       '<option value="">全部战队</option>',
       ...state.teams.map((team) => `<option value="${escapeHTML(team.id)}" ${team.id === state.historyFilters.team_id ? "selected" : ""}>${escapeHTML(team.name)}</option>`),
     ].join("");
+
     container.innerHTML = `
       <div class="panel" style="margin-bottom: 18px;">
         <div class="panel-header">
           <div class="panel-title">系列赛档案与筛选</div>
           <span class="badge badge-blue">${drafts.length} 场</span>
         </div>
-        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: end; margin-bottom: 16px;">
-          <div class="form-group" style="min-width: 150px;">
-            <label class="form-label">状态</label>
+        <div style="display: flex; gap: 10px; flex-wrap: wrap; align-items: flex-end; margin-bottom: 16px;">
+          <div class="form-group" style="min-width: 140px;">
+            <label class="form-label" for="history-status-filter">状态</label>
             <select id="history-status-filter" class="form-select" onchange="updateHistoryFilters()">
               <option value="" ${state.historyFilters.status === "" ? "selected" : ""}>全部</option>
               <option value="in_progress" ${state.historyFilters.status === "in_progress" ? "selected" : ""}>进行中</option>
@@ -1042,11 +1230,11 @@ async function loadHistoryView(draftId = null) {
             </select>
           </div>
           <div class="form-group" style="min-width: 160px;">
-            <label class="form-label">战队</label>
+            <label class="form-label" for="history-team-filter">战队</label>
             <select id="history-team-filter" class="form-select" onchange="updateHistoryFilters()">${teamOptions}</select>
           </div>
           <div class="form-group" style="min-width: 120px;">
-            <label class="form-label">赛制</label>
+            <label class="form-label" for="history-type-filter">赛制</label>
             <select id="history-type-filter" class="form-select" onchange="updateHistoryFilters()">
               <option value="" ${state.historyFilters.series_type === "" ? "selected" : ""}>全部</option>
               <option value="BO1" ${state.historyFilters.series_type === "BO1" ? "selected" : ""}>BO1</option>
@@ -1055,7 +1243,7 @@ async function loadHistoryView(draftId = null) {
             </select>
           </div>
           <div class="form-group" style="flex: 1; min-width: 180px;">
-            <label class="form-label">名称或战队搜索</label>
+            <label class="form-label" for="history-query-filter">名称或战队搜索</label>
             <input id="history-query-filter" class="form-input" value="${escapeHTML(state.historyFilters.query)}" placeholder="输入系列赛名或战队名" oninput="updateHistoryFilters()">
           </div>
         </div>
@@ -1065,27 +1253,27 @@ async function loadHistoryView(draftId = null) {
               const id = escapeHTML(draft.id);
               const title = draft.series_name || `${draft.blue_team_name} vs ${draft.red_team_name}`;
               return `
-                <div style="padding: 10px; border: 1px solid var(--border-color); border-radius: 8px; ${draft.id === selectedDraft?.id ? "border-color: var(--gold);" : ""}">
-                  <button class="btn btn-secondary" style="text-align: left; width: 100%; padding: 8px;" onclick="loadHistoryView('${id}')">
-                    <div style="display: flex; justify-content: space-between; gap: 12px;">
+                <div style="padding: 12px; border: 1px solid ${draft.id === selectedDraft?.id ? "var(--gold)" : "var(--border-color)"}; border-radius: 9px; background: var(--bg-secondary);">
+                  <button type="button" class="btn btn-secondary" style="text-align: left; width: 100%; justify-content: space-between; padding: 8px 12px;" onclick="loadHistoryView('${id}')">
+                    <span>
                       <strong>${escapeHTML(title)}</strong>
-                      <span class="badge ${draft.status === "completed" ? "badge-gold" : "badge-blue"}">${draft.status === "completed" ? "已完结" : "进行中"}</span>
-                    </div>
-                    <div style="font-size: 12px; color: var(--text-muted); margin-top: 5px;">
-                      ${escapeHTML(draft.blue_team_name)} vs ${escapeHTML(draft.red_team_name)} · ${escapeHTML(draft.series_type)} · ${draft.blue_score} : ${draft.red_score} · Game ${draft.current_game}
-                    </div>
+                      <span style="display: block; font-size: 12px; color: var(--text-muted); font-weight: 400; margin-top: 3px;">
+                        ${escapeHTML(draft.blue_team_name)} vs ${escapeHTML(draft.red_team_name)} · ${escapeHTML(draft.series_type)} · ${draft.blue_score}:${draft.red_score} · Game ${draft.current_game}
+                      </span>
+                    </span>
+                    <span class="badge ${draft.status === "completed" ? "badge-gold" : "badge-blue"}">${draft.status === "completed" ? "已完结" : "进行中"}</span>
                   </button>
                   <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
-                    ${draft.status === "in_progress" ? `<button class="btn btn-secondary" onclick="resumeDraftFromHistory('${id}')">恢复选角</button>` : ""}
-                    <button class="btn btn-secondary" onclick="renameSeries('${id}')">重命名</button>
-                    <button class="btn btn-secondary" onclick="exportSeries('${id}')">导出 JSON</button>
-                    <button class="btn btn-secondary" onclick="deleteSeries('${id}')">删除</button>
+                    ${draft.status === "in_progress" ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resumeDraftFromHistory('${id}')">恢复选角</button>` : ""}
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="renameSeries('${id}')">重命名</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportSeries('${id}')">导出 JSON</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="deleteSeries('${id}')">删除</button>
                   </div>
                 </div>
               `;
             }).join("")}
           </div>
-        ` : `<div style="color: var(--text-muted); padding: 12px 0;">${state.historyFilters.status || state.historyFilters.team_id || state.historyFilters.series_type || state.historyFilters.query ? "没有符合筛选条件的系列赛。" : "暂无系列赛记录，请先在选角模拟中创建系列赛。"}</div>`}
+        ` : `<div style="color: var(--text-muted); font-size: 13px; padding: 12px 0;">${state.historyFilters.status || state.historyFilters.team_id || state.historyFilters.series_type || state.historyFilters.query ? "没有符合筛选条件的系列赛。" : "暂无系列赛记录，请先在选角模拟中创建系列赛。"}</div>`}
       </div>
       <div id="history-detail-container"></div>
     `;
@@ -1095,36 +1283,62 @@ async function loadHistoryView(draftId = null) {
     const hist = await api.getDraftHistory(selectedDraft.id);
     const detailContainer = document.getElementById("history-detail-container");
     if (!detailContainer) return;
+
+    const summary = hist.series_summary || {};
+    const remainingText = summary.remaining_by_role
+      ? Object.entries(summary.remaining_by_role).map(([r, cnt]) => `${r}:${cnt}`).join(" · ")
+      : "--";
+
     detailContainer.innerHTML = `
       <div class="panel">
         <div class="panel-header">
           <div class="panel-title">系列赛复盘 (${escapeHTML(hist.series_type)})</div>
           <div style="display: flex; gap: 8px; align-items: center;">
             <span class="badge badge-gold">${hist.status === "completed" ? "已完结" : "进行中"}</span>
-            <button class="btn btn-secondary" onclick="exportSeries('${escapeHTML(selectedDraft.id)}')">导出 JSON</button>
+            <button type="button" class="btn btn-secondary btn-sm" onclick="exportSeries('${escapeHTML(selectedDraft.id)}')">导出 JSON</button>
           </div>
         </div>
-        <div style="margin-bottom: 16px; font-size: 16px; font-weight: 700;">
+        <div style="margin-bottom: 16px; font-size: 16px; font-weight: 700;" class="tabular">
           <span style="color: var(--blue-light);">${escapeHTML(hist.blue_team.name)}</span>
-          <span style="color: var(--text-muted); margin: 0 8px;">${hist.blue_team.score} : ${hist.red_team.score}</span>
+          <span style="color: var(--text-muted); margin: 0 10px;">${hist.blue_team.score} : ${hist.red_team.score}</span>
           <span style="color: var(--red-light);">${escapeHTML(hist.red_team.name)}</span>
         </div>
+
+        <div class="series-summary-grid">
+          <div class="summary-mini-card">
+            <div class="summary-mini-label">已结算局数</div>
+            <div class="summary-mini-val">${summary.completed_games ?? 0} / ${hist.total_games}</div>
+          </div>
+          <div class="summary-mini-card">
+            <div class="summary-mini-label">已用独特英雄</div>
+            <div class="summary-mini-val">${summary.unique_champions_picked ?? 0} / ${summary.total_champion_pool ?? 60}</div>
+          </div>
+          <div class="summary-mini-card">
+            <div class="summary-mini-label">蓝 / 红绝活命中</div>
+            <div class="summary-mini-val">${summary.blue_comfort_picks ?? 0} / ${summary.red_comfort_picks ?? 0}</div>
+          </div>
+          <div class="summary-mini-card">
+            <div class="summary-mini-label">各位置剩余池</div>
+            <div style="font-size: 12px; color: var(--text-main); font-family: var(--font-mono); margin-top: 6px;">${escapeHTML(remainingText)}</div>
+          </div>
+        </div>
+
         <div>
           ${hist.games
             .map(
               (game) => `
-            <div style="background-color: var(--bg-secondary); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 12px;">
+            <div style="background-color: var(--bg-inset); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 10px;">
               <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                 <strong>Game ${game.game_number}</strong>
-                <span class="badge ${game.winner === "blue" ? "badge-blue" : "badge-red"}">${game.winner ? (game.winner === "blue" ? "蓝方胜" : "红方胜") : "选角中"}</span>
+                <span class="badge ${game.winner === "blue" ? "badge-blue" : game.winner === "red" ? "badge-red" : "badge-muted"}">${game.winner ? (game.winner === "blue" ? "蓝方胜" : "红方胜") : "选角中"}</span>
               </div>
-              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 4px;">
+              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 3px;">
                 蓝方 Bans: ${escapeHTML((game.blue_bans || []).map((ban) => ban.champion_name).join(", ") || "无")}
               </div>
-              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 8px;">
+              <div style="font-size: 12px; color: var(--text-dim); margin-bottom: 7px;">
                 红方 Bans: ${escapeHTML((game.red_bans || []).map((ban) => ban.champion_name).join(", ") || "无")}
               </div>
-              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 6px;">
+              <div style="font-size: 13px; color: var(--text-muted); margin-bottom: 4px;">
                 蓝方 Picks: ${escapeHTML((game.blue_picks || []).map((pick) => pick.champion_name).join(", ") || "无")}
               </div>
               <div style="font-size: 13px; color: var(--text-muted);">

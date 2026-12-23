@@ -685,6 +685,11 @@ class TestDraftLensAPI(unittest.TestCase):
             "recommend-mode-title",
             "recommend-target-roles",
             "recommend-scarcity-badge",
+            "draft-undo-btn",
+            "draft-analysis-strip",
+            "recommend-profile-select",
+            "fearless-pool-health",
+            "scout-timeline-badge",
         ):
             self.assertIn(element_id, resp_index.text)
 
@@ -700,8 +705,22 @@ class TestDraftLensAPI(unittest.TestCase):
             "renderDraftSeriesHistoryStrip",
             "toggleMobileNav",
             "exportScoutReport",
+            "undoLastDraftTurn",
+            "renderDraftAnalysis",
+            "renderScoreBreakdown",
         ):
             self.assertIn(fn_name, resp_js.text)
+
+    def test_no_emoji_in_ui_assets(self):
+        import re
+        from pathlib import Path
+
+        emoji_re = re.compile("[\U0001F300-\U0001FAFF\u2600-\u27BF\u2300-\u23FF\u2B50\u2139\u2705\u274C\u2713\u2794\u2630]")
+        root = Path(__file__).resolve().parent.parent
+        for rel in ("static/index.html", "static/js/api.js", "static/js/app.js"):
+            txt = (root / rel).read_text(encoding="utf-8")
+            hits = emoji_re.findall(txt)
+            self.assertEqual(hits, [], f"Emoji found in {rel}: {set(hits)}")
 
     def test_run_json_contract(self):
         import json

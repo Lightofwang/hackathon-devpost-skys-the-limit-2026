@@ -4,20 +4,37 @@
 
 const API_BASE = "/api";
 
+const TOAST_ICONS = {
+  error: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#f87171" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="8" x2="12" y2="12"/><line x1="12" y1="16" x2="12.01" y2="16"/></svg>`,
+  success: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#34d399" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><polyline points="9 12 11 14 15 10"/></svg>`,
+  info: `<svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="#60a5fa" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="12" cy="12" r="9"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/></svg>`,
+};
+
+function escapeToastText(value) {
+  return String(value ?? "").replace(/[&<>"']/g, (ch) => ({
+    "&": "&amp;",
+    "<": "&lt;",
+    ">": "&gt;",
+    '"': "&quot;",
+    "'": "&#39;",
+  })[ch]);
+}
+
 function showToast(message, type = "info") {
   const container = document.getElementById("toast-container");
   if (!container) return;
 
   const toast = document.createElement("div");
   toast.className = `toast toast-${type}`;
-  const icon = type === "error" ? "⚠️" : type === "success" ? "✅" : "ℹ️";
-  toast.innerHTML = `<span>${icon}</span><div>${message}</div>`;
+  toast.setAttribute("role", type === "error" ? "alert" : "status");
+  const icon = TOAST_ICONS[type] || TOAST_ICONS.info;
+  toast.innerHTML = `<span class="toast-icon">${icon}</span><div>${escapeToastText(message)}</div>`;
   container.appendChild(toast);
 
   setTimeout(() => {
     toast.style.opacity = "0";
-    toast.style.transition = "opacity 0.3s";
-    setTimeout(() => toast.remove(), 300);
+    toast.style.transition = "opacity 0.25s ease";
+    setTimeout(() => toast.remove(), 260);
   }, 4000);
 }
 
@@ -96,12 +113,14 @@ const api = {
     return request(query ? `/draft?${query}` : "/draft");
   },
   getDraft: (draftId) => request(`/draft/${draftId}`),
+  getDraftAnalysis: (draftId) => request(`/draft/${draftId}/analysis`),
   renameDraft: (draftId, seriesName) =>
     request(`/draft/${draftId}`, {
       method: "PATCH",
       body: JSON.stringify({ series_name: seriesName }),
     }),
   deleteDraft: (draftId) => request(`/draft/${draftId}`, { method: "DELETE" }),
+  undoDraftTurn: (draftId) => request(`/draft/${draftId}/undo`, { method: "POST" }),
   banChampion: (draftId, championId, side) =>
     request(`/draft/${draftId}/ban`, {
       method: "POST",
@@ -112,10 +131,15 @@ const api = {
       method: "POST",
       body: JSON.stringify({ champion_id: championId, side: side }),
     }),
-  getRecommendations: (draftId) =>
-    request(`/draft/${draftId}/recommend`, {
+  getRecommendations: (draftId, profile = "balanced", role = "") => {
+    const params = new URLSearchParams();
+    if (profile) params.set("profile", profile);
+    if (role) params.set("role", role);
+    const qs = params.toString();
+    return request(qs ? `/draft/${draftId}/recommend?${qs}` : `/draft/${draftId}/recommend`, {
       method: "POST",
-    }),
+    });
+  },
   advanceNextGame: (draftId, winner = null) =>
     request(`/draft/${draftId}/next-game`, {
       method: "POST",
