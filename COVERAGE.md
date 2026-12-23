@@ -98,3 +98,34 @@ Legend:
 - **Synthetic dataset scope**: All metrics come from seeded fictional data (not live Riot/GRID match telemetry); matchup/comfort tables evaluate multi-objective draft optimization rather than real pro win rates.
 - **Compute & runtime cost**: Running all 12 BO5 sweeps (5 strategies + 4 profiles + 3 H2H suites) in `experiment.py` took ~2m33s locally due to per-turn SQLite commits. External API cost remains **`$0.00`**.
 - **Test DB hygiene note**: Prior repeated `unittest` runs wrote test drafts into `data/draftlens.db` (90 accumulated rows spotted in initial screenshot); reset locally before capturing `docs/screenshot-home.png` and running final verification with isolated `DATABASE_PATH`.
+
+---
+
+## Design Rewrite Round — 2026-12-23
+
+Owner-requested design rewrite following homepage screenshot review: **(1) remove left tab/sidebar navigation**; **(2) replace dark esports theme with a light editorial theme** (multi-view top navigation direction matching sibling CallDesk / ContractDiff redesigns).
+
+### What Changed
+1. **Structural Multi-View Top Navigation (`655dd15`)**:
+   - Removed `<aside class="sidebar">`, `.app-layout`, and all left-rail navigation styles from `static/index.html`, `static/css/style.css`, and `static/js/app.js`.
+   - Added sticky horizontal `<nav id="top-nav" class="top-nav">` inside `.top-header` with 5 single-job views (`总览` -> `战队` -> `侦察` -> `选角` -> `历史`), active bottom hairline indicator, `aria-current="page"`, and collapsible mobile dropdown via `#mobile-nav-toggle`.
+   - Moved operational/data disclosure metadata (`本地启发式引擎就绪 · 虚构示例数据 · GRID 未连接 · 零付费 API`) into a quiet `.app-footer`.
+   - Rebuilt `#view-overview` as an asymmetric 2-column editorial landing: left column with specific person+moment headline (`职业教练在赛前两小时，看清对手并锁死全局 BP`), concise lead, and two primary CTAs; right column with a hairline-ruled live data snapshot ledger (`#stat-teams`, `#stat-players`, `#stat-champions`, `#stat-matches`, `#stat-series`); followed by a borderless 3-step workflow strip (`01` / `02` / `03`) and the Recent Matches table.
+   - Preserved all APIs, functionality, DOM IDs checked by `tests/test_api.py`, and untouched protected files (`.idea`, `.junie`, `LICENSE`, `run.json`).
+2. **Light Editorial Visual Theme & Polish**:
+   - Replaced all dark slate/esports design tokens in `static/css/style.css` with a cool architectural paper palette: `#f6f7f9` page ground, `#ffffff` elevated surfaces, `#eef1f5` recessed inset, `#dde3ec` hairlines, `#141923` charcoal ink (never `#000000`), and a single primary accent (`#1e56a0` Deep Steel Cobalt), with restrained matte semantic inks reserved strictly for domain Blue/Red draft sides, Win/Loss badges, and Top-1/caution cues.
+   - Updated canvas/JS colors for light backgrounds in `static/js/api.js` (`TOAST_ICONS`) and `static/js/app.js` (`renderTeamStyleRadar`, `drawGoldDiffCurve` with white hollow points & emerald/crimson washes, `renderPickSlots` empty avatars, `renderChampionsPool` light `ban-warning` tags, `renderScoreBreakdown` bars, and History row cards).
+   - Added inline SVG favicon data-URI in `static/index.html` to eliminate `/favicon.ico` 404 console errors.
+   - Removed emojis (0 matches verified by `test_no_emoji_in_ui_assets`); all icons use uniform `1.75px`–`2px` stroke inline SVG.
+   - Replaced nested double-bordered History list buttons with clean `.history-row-card` + `.history-row-trigger` rows and refined `.btn-ghost-danger` hover states.
+
+### Headless Chromium Screenshot Self-Check Result
+- Captured and visually inspected across desktop (`1440×960` Overview saved to `docs/screenshot-home.png`, `1440×900` Teams & Scout, `1440×1720` full Draft board + Top-3 Recommendation Panel, `1440×1000` History) and mobile (`390×844` Overview).
+- **Issues found and fixed during inspection**:
+  1. **Mobile hero orphan line wrap (`390×844`)**: `职业教练在赛前两小 / 时，` wrapped awkwardly. Added `@media (max-width: 480px)` scaling (`.hero-title` `26px`) so it now breaks cleanly into two balanced lines (`职业教练在赛前两小时，` / `看清对手并锁死全局 BP`).
+  2. **Lagging active tab underline on synchronous `#scout` navigation**: Removing `border-color` transition lag on `.nav-link` fixed the underline paint immediately on `#scout`.
+  3. **History double border**: Removed nested `.btn-secondary` box inside each bordered series row card.
+  4. **Above-the-fold density & duplicate ledger rule**: Slightly tightened hero/workflow vertical padding so 3 full Recent Matches rows sit comfortably above the fold at `1440×960`, and dropped `.snapshot-row:last-child` `border-bottom` to eliminate the double hairline above `.overview-hero`'s divider.
+  5. **Draft column alignment**: Raised `.champions-pool-grid` `max-height` from `360px` to `410px` to align cleanly with the 5 Blue/Red pick slots.
+  6. **Remaining minor items**: None blocking; zero dark panels, zero orphan KPI cards, zero empty tables, zero `/favicon.ico` 404s. Note: `#scout` empty prompt view renders cleanly; generated gold curve / objective timeline colors were updated in JS and should continue to render high-contrast on light surfaces when triggered interactively.
+- **Verification**: Full test suite passed (`python3 -m unittest discover -s tests -p "test_*.py" -v` against isolated temp `DATABASE_PATH`: **32/32 OK** in 2.431s).
