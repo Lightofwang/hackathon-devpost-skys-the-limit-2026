@@ -144,3 +144,16 @@ Measured over 25 samples on local test runner:
   - Active-ban/pick head-to-head vs `role_aware_wr_greedy`: **50.36%** matchup winrate, **+0.0521** counter advantage, **0.1209 vs 0.0648** ally synergy, **67.02% vs 37.50%** comfort hit rate, and **98.33% vs 36.79%** opponent comfort ban denial rate.
   - Latency & compliance: Pick recommend **1.99 ms p50 / 2.43 ms p95**, Ban recommend **0.98 ms p50 / 2.35 ms p95**, scouting **0.75 ms p50 / 0.79 ms p95** (80 samples), **112/112** Fearless cross-game probes rejected per strategy, `$0.00` external API cost.
 - **Judge Guide**: Added [`JUDGES.md`](JUDGES.md) with one-command run and verification paths.
+
+---
+
+## Improvement Round (2026-12-23)
+
+- **Core Feature Deepening**:
+  - Fixed Fearless ban-waste bug in `app/services/recommend.py` (excludes `series_picked` on Ban turns as well as Pick turns; `0.00%` wasted bans verified).
+  - Added tactical strategy profiles (`balanced`, `synergy`, `counter`, `comfort`) and transparent 4-factor `score_breakdown` on `POST /api/draft/{draft_id}/recommend?profile=...`.
+  - Added `POST /api/draft/{draft_id}/undo` (turn rollback for live mock drafting), `GET /api/draft/{draft_id}/analysis` (Blue vs Red live edge & Fearless role pool health), and `series_summary` inside `GET /api/draft/{draft_id}/history`.
+  - Fixed `objective_timeline_is_estimated` honesty flag and added `id DESC` tie-breaker in `app/services/scout.py` and `app/routers/teams.py`.
+- **Test Suite**: Expanded to **32 tests** (all passing), adding unit tests for Fearless ban exclusion, profile weight breakdown, undo rollback, live analysis symmetry, honest timeline flag, and zero-emoji UI assets.
+- **Controlled Experiment (BO5)**: Upgraded `experiment.py` from 168 BO3 games (4 strategies) to **280 BO5 games / 2,800 picks per strategy** (5 strategies including stronger `role_aware_comfort_greedy`, 4-profile ablation, 3 BO5 head-to-head suites, 224 Fearless probes/strategy). Key results: `draftlens_heuristic` (`balanced`) achieved **85.18% overall / 62.95% G4–G5** valid 5-role comps (100% G1–G3), **0.1182** ally synergy (`0.1386` with `synergy` profile), **73.61%** comfort hit rate with `comfort` profile, **0.00%** wasted Fearless bans (vs `30.71%` WR-greedy / `23.86%` comfort-greedy), **2.38 ms p50 / 3.34 ms p95** Pick rec, **1.28 ms p50 / 2.52 ms p95** Ban rec, **1.28 ms p50 / 1.56 ms p95** scouting, **224/224** Fearless rejections, **$0.00** API cost.
+- **UI & Screenshot Audit**: Removed all emoji icons (inline SVG icons + `D/H/B` chips), fixed orphan 5th KPI card with an asymmetric hero + 3-step workflow strip + balanced 4-column stat grid, fixed empty initial Recent Matches table (parallel init fetch + skeleton rows), removed outer neon glows, added `tabular-nums`, sticky sidebar footer, compact resume/filter bars, and wired Undo / Edge Analysis / Profile / Score Breakdown / History Summary controls. Refreshed `docs/screenshot-home.png`.
