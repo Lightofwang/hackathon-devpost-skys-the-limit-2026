@@ -4,6 +4,7 @@
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
   <title>DraftLens — LoL 宏观侦察与 Fearless Draft 管理系统</title>
+  <link rel="icon" type="image/svg+xml" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%231e56a0'/%3E%3Cpolygon points='16 6 25 11 25 21 16 26 7 21 7 11' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpolyline points='16 16 25 11' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linejoin='round'/%3E%3Cpolyline points='16 16 7 11' fill='none' stroke='%23ffffff' stroke-width='2' stroke-linejoin='round'/%3E%3Cline x1='16' y1='16' x2='16' y2='26' stroke='%23ffffff' stroke-width='2' stroke-linecap='round'/%3E%3C/svg%3E">
   <link rel="stylesheet" href="/static/css/style.css">
 </head>
 <body>
@@ -21,7 +22,7 @@
       </a>
 
       <nav id="top-nav" class="top-nav" aria-label="主导航">
-        <a href="#overview" class="nav-link active" data-route="overview">总览</a>
+        <a href="#overview" class="nav-link active" data-route="overview" aria-current="page">总览</a>
         <a href="#teams" class="nav-link" data-route="teams">战队</a>
         <a href="#scout" class="nav-link" data-route="scout">侦察</a>
         <a href="#draft" class="nav-link" data-route="draft">选角</a>
@@ -55,7 +56,7 @@
         <div class="overview-hero">
           <div class="hero-copy">
             <span class="hero-eyebrow">赛前 BP 备战室 · Cloud9 × JetBrains 2026</span>
-            <h1 class="hero-title">赛前两小时，教练需要看清对手并锁死全局 BP</h1>
+            <h1 class="hero-title">职业教练在赛前两小时，<br class="hero-break">看清对手并锁死全局 BP</h1>
             <p class="hero-desc">DraftLens 面向职业与半职业英雄联盟教练及分析师，把对手宏观侦察、经济曲线复盘与 BO3 / BO5 Fearless Draft 禁选推演收进同一个本地工作台。零付费 API，每条推荐都附带可复核的评分依据。</p>
             <div class="hero-actions">
               <button class="btn btn-primary" type="button" onclick="navigate('draft')">
@@ -300,10 +301,10 @@
                 <div>
                   <div class="objective-bar-row">
                     <span>峡谷先锋控制率 (Herald)</span>
-                    <strong id="label-herald" style="color: var(--accent-light);">--</strong>
+                    <strong id="label-herald" style="color: #365e96;">--</strong>
                   </div>
                   <div class="progress-track">
-                    <div id="bar-herald" class="progress-fill" style="width: 0%; background: var(--accent);"></div>
+                    <div id="bar-herald" class="progress-fill" style="width: 0%; background: #4f7ab8;"></div>
                   </div>
                 </div>
                 <div>

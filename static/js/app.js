@@ -388,7 +388,7 @@ function renderTeamStyleRadar(team) {
     { label: "视野", val: Math.min(1, Math.max(0.1, (team.avg_vision_score || 70) / 100)) },
   ];
 
-  ctx.strokeStyle = "#22304a";
+  ctx.strokeStyle = "#cbd5e1";
   ctx.lineWidth = 1;
   [0.4, 0.7, 1.0].forEach((scale) => {
     ctx.beginPath();
@@ -403,7 +403,7 @@ function renderTeamStyleRadar(team) {
     ctx.stroke();
   });
 
-  ctx.fillStyle = "#94a3b8";
+  ctx.fillStyle = "#4b5668";
   ctx.font = "12px sans-serif";
   ctx.textAlign = "center";
   axes.forEach((ax, idx) => {
@@ -429,9 +429,9 @@ function renderTeamStyleRadar(team) {
     else ctx.lineTo(x, y);
   });
   ctx.closePath();
-  ctx.fillStyle = "rgba(14, 165, 183, 0.22)";
+  ctx.fillStyle = "rgba(30, 86, 160, 0.14)";
   ctx.fill();
-  ctx.strokeStyle = "#38c5d6";
+  ctx.strokeStyle = "#1e56a0";
   ctx.lineWidth = 2;
   ctx.stroke();
 }
@@ -558,7 +558,7 @@ function renderObjectiveTimeline(matches) {
           const color = event.is_target_team ? "var(--blue-light)" : "var(--red-light)";
           const label = `${minute} 分钟 · ${event.team_name} 获得${objectiveName}${event.estimated ? " (估算)" : ""}`;
           const iconSvg = SVG_ICONS[event.objective] || "";
-          return `<span title="${escapeHTML(label)}" style="position: absolute; left: ${position}%; top: ${2 + (index % 2) * 22}px; transform: translateX(-50%); width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1.5px solid ${color}; background: var(--bg-inset); color: ${color};">${iconSvg}</span>`;
+          return `<span title="${escapeHTML(label)}" style="position: absolute; left: ${position}%; top: ${2 + (index % 2) * 22}px; transform: translateX(-50%); width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; border: 1.5px solid ${color}; background: var(--bg-secondary); color: ${color};">${iconSvg}</span>`;
         })
         .join("");
       return `
@@ -588,7 +588,7 @@ function drawGoldDiffCurve(curveData) {
   ctx.clearRect(0, 0, width, height);
 
   if (!curveData || curveData.length === 0) {
-    ctx.fillStyle = "#6e8098";
+    ctx.fillStyle = "#5d6a7e";
     ctx.font = "14px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText("暂无经济曲线数据", width / 2, height / 2);
@@ -598,7 +598,7 @@ function drawGoldDiffCurve(curveData) {
   const padding = 44;
   const zeroY = height / 2;
 
-  ctx.strokeStyle = "#334155";
+  ctx.strokeStyle = "#cbd5e1";
   ctx.lineWidth = 1;
   ctx.setLineDash([4, 4]);
   ctx.beginPath();
@@ -607,7 +607,7 @@ function drawGoldDiffCurve(curveData) {
   ctx.stroke();
   ctx.setLineDash([]);
 
-  ctx.fillStyle = "#6e8098";
+  ctx.fillStyle = "#5d6a7e";
   ctx.font = "11px sans-serif";
   ctx.textAlign = "right";
   ctx.fillText("0", padding - 8, zeroY + 4);
@@ -629,17 +629,17 @@ function drawGoldDiffCurve(curveData) {
   const isLeading = points[points.length - 1].diff >= 0;
   const grad = ctx.createLinearGradient(0, 0, 0, height);
   if (isLeading) {
-    grad.addColorStop(0, "rgba(16, 185, 129, 0.22)");
-    grad.addColorStop(1, "rgba(16, 185, 129, 0.0)");
+    grad.addColorStop(0, "rgba(21, 115, 71, 0.16)");
+    grad.addColorStop(1, "rgba(21, 115, 71, 0.0)");
   } else {
-    grad.addColorStop(0, "rgba(225, 73, 73, 0.0)");
-    grad.addColorStop(1, "rgba(225, 73, 73, 0.22)");
+    grad.addColorStop(0, "rgba(180, 35, 47, 0.0)");
+    grad.addColorStop(1, "rgba(180, 35, 47, 0.16)");
   }
   ctx.fillStyle = grad;
   ctx.fill();
 
   ctx.beginPath();
-  ctx.strokeStyle = isLeading ? "#10b981" : "#e14949";
+  ctx.strokeStyle = isLeading ? "#157347" : "#b4232f";
   ctx.lineWidth = 2.5;
   points.forEach((p, idx) => (idx === 0 ? ctx.moveTo(p.x, p.y) : ctx.lineTo(p.x, p.y)));
   ctx.stroke();
@@ -647,18 +647,18 @@ function drawGoldDiffCurve(curveData) {
   points.forEach((p) => {
     ctx.beginPath();
     ctx.arc(p.x, p.y, 4, 0, Math.PI * 2);
-    ctx.fillStyle = "#0a0d14";
+    ctx.fillStyle = "#ffffff";
     ctx.fill();
-    ctx.strokeStyle = isLeading ? "#10b981" : "#e14949";
+    ctx.strokeStyle = isLeading ? "#157347" : "#b4232f";
     ctx.lineWidth = 2;
     ctx.stroke();
 
-    ctx.fillStyle = p.diff >= 0 ? "#34d399" : "#f87171";
+    ctx.fillStyle = p.diff >= 0 ? "#0f5836" : "#931c26";
     ctx.font = "bold 11px sans-serif";
     ctx.textAlign = "center";
     ctx.fillText(`${p.diff > 0 ? "+" : ""}${p.diff}`, p.x, p.y - 10);
 
-    ctx.fillStyle = "#94a3b8";
+    ctx.fillStyle = "#5d6a7e";
     ctx.font = "11px sans-serif";
     ctx.fillText(`${p.minute}m`, p.x, zeroY + 18);
   });
@@ -884,7 +884,7 @@ function renderDraftSeriesHistoryStrip(draft) {
       const bluePicks = (game.blue_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       const redPicks = (game.red_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       return `
-        <div style="flex: 1; min-width: 220px; background: var(--bg-inset); border: 1px solid var(--border-color); border-radius: 7px; padding: 8px 11px; font-size: 12px;">
+        <div style="flex: 1; min-width: 220px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 7px; padding: 8px 11px; font-size: 12px;">
           <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
             <strong>Game ${game.game_number}</strong>
             <span class="badge ${badgeClass}">${winnerLabel}</span>
@@ -924,7 +924,7 @@ function renderPickSlots(containerId, picksList, side) {
     const pick = picksList[i];
     if (pick) {
       const champ = state.champions.find((c) => c.id === pick.champion_id) || {};
-      const color = champ.avatar_color || (side === "blue" ? "#2563eb" : "#dc2626");
+      const color = champ.avatar_color || (side === "blue" ? "#1e56a0" : "#b4232f");
       html += `
         <div class="pick-slot filled ${side}">
           <div class="slot-avatar" style="background-color: ${color};">${escapeHTML(champ.name ? champ.name.substring(0, 2) : "P")}</div>
@@ -939,7 +939,7 @@ function renderPickSlots(containerId, picksList, side) {
       emptyIdx += 1;
       html += `
         <div class="pick-slot">
-          <div class="slot-avatar" style="background-color: #1f2b42; color: var(--text-dim);">${i + 1}</div>
+          <div class="slot-avatar empty-avatar">${i + 1}</div>
           <div class="slot-info">
             <div class="slot-champ-name" style="color: var(--text-dim);">等待 Pick</div>
             <div class="slot-role-label">${nextRole}</div>
@@ -1025,7 +1025,7 @@ function renderChampionsPool() {
         cardClass += " fearless-locked";
         lockTag = `<span class="fearless-lock-tag">已锁</span>`;
       } else if (isFearlessLocked && currentAction === "ban") {
-        lockTag = `<span class="fearless-lock-tag" style="background: var(--gold); color: #0a0d14;">已选</span>`;
+        lockTag = `<span class="fearless-lock-tag ban-warning">已选</span>`;
         onClickAttr = `onclick="onChampionClick('${escapeHTML(c.id)}')"`;
       } else {
         onClickAttr = `onclick="onChampionClick('${escapeHTML(c.id)}')"`;
@@ -1034,7 +1034,7 @@ function renderChampionsPool() {
       return `
         <div class="${cardClass}" ${onClickAttr} title="${escapeHTML(c.name)} - ${escapeHTML(c.title)}">
           ${lockTag}
-          <div class="champ-avatar" style="background-color: ${c.avatar_color || "#2563eb"};">
+          <div class="champ-avatar" style="background-color: ${c.avatar_color || "#1e56a0"};">
             ${escapeHTML(c.name.substring(0, 2))}
           </div>
           <div class="champ-name">${escapeHTML(c.name)}</div>
@@ -1096,16 +1096,16 @@ function renderScoreBreakdown(bd) {
   if (!bd) return "";
   const items = bd.mode === "ban"
     ? [
-        { label: "版本威胁", color: "#38c5d6", data: bd.meta_threat },
-        { label: "阻断协同", color: "#60a5fa", data: bd.enemy_synergy },
-        { label: "克制威胁", color: "#f87171", data: bd.counter_threat },
-        { label: "对手绝活", color: "#f0be5b", data: bd.enemy_comfort },
+        { label: "版本威胁", color: "#1e56a0", data: bd.meta_threat },
+        { label: "阻断协同", color: "#4f7ab8", data: bd.enemy_synergy },
+        { label: "克制威胁", color: "#b4232f", data: bd.counter_threat },
+        { label: "对手绝活", color: "#a66c00", data: bd.enemy_comfort },
       ]
     : [
-        { label: "对阵胜率", color: "#38c5d6", data: bd.winrate },
-        { label: "队伍协同", color: "#60a5fa", data: bd.synergy },
-        { label: "对线克制", color: "#34d399", data: bd.counter },
-        { label: "选手绝活", color: "#f0be5b", data: bd.comfort },
+        { label: "对阵胜率", color: "#1e56a0", data: bd.winrate },
+        { label: "队伍协同", color: "#4f7ab8", data: bd.synergy },
+        { label: "对线克制", color: "#157347", data: bd.counter },
+        { label: "选手绝活", color: "#a66c00", data: bd.comfort },
       ];
 
   return `
@@ -1270,21 +1270,21 @@ async function loadHistoryView(draftId = null) {
               const id = escapeHTML(draft.id);
               const title = draft.series_name || `${draft.blue_team_name} vs ${draft.red_team_name}`;
               return `
-                <div style="padding: 12px; border: 1px solid ${draft.id === selectedDraft?.id ? "var(--gold)" : "var(--border-color)"}; border-radius: 9px; background: var(--bg-secondary);">
-                  <button type="button" class="btn btn-secondary" style="text-align: left; width: 100%; justify-content: space-between; padding: 8px 12px;" onclick="loadHistoryView('${id}')">
+                <div class="history-row-card ${draft.id === selectedDraft?.id ? "selected" : ""}">
+                  <button type="button" class="history-row-trigger" onclick="loadHistoryView('${id}')">
                     <span>
-                      <strong>${escapeHTML(title)}</strong>
-                      <span style="display: block; font-size: 12px; color: var(--text-muted); font-weight: 400; margin-top: 3px;">
+                      <span class="history-row-title">${escapeHTML(title)}</span>
+                      <span class="history-row-meta">
                         ${escapeHTML(draft.blue_team_name)} vs ${escapeHTML(draft.red_team_name)} · ${escapeHTML(draft.series_type)} · ${draft.blue_score}:${draft.red_score} · Game ${draft.current_game}
                       </span>
                     </span>
                     <span class="badge ${draft.status === "completed" ? "badge-gold" : "badge-blue"}">${draft.status === "completed" ? "已完结" : "进行中"}</span>
                   </button>
-                  <div style="display: flex; gap: 6px; flex-wrap: wrap; margin-top: 8px;">
+                  <div class="history-row-actions">
                     ${draft.status === "in_progress" ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resumeDraftFromHistory('${id}')">恢复选角</button>` : ""}
                     <button type="button" class="btn btn-secondary btn-sm" onclick="renameSeries('${id}')">重命名</button>
                     <button type="button" class="btn btn-secondary btn-sm" onclick="exportSeries('${id}')">导出 JSON</button>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="deleteSeries('${id}')">删除</button>
+                    <button type="button" class="btn btn-secondary btn-sm btn-ghost-danger" onclick="deleteSeries('${id}')">删除</button>
                   </div>
                 </div>
               `;
@@ -1344,7 +1344,7 @@ async function loadHistoryView(draftId = null) {
           ${hist.games
             .map(
               (game) => `
-            <div style="background-color: var(--bg-inset); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 10px;">
+            <div style="background-color: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 8px; padding: 14px; margin-bottom: 10px;">
               <div style="display: flex; justify-content: space-between; margin-bottom: 8px;">
                 <strong>Game ${game.game_number}</strong>
                 <span class="badge ${game.winner === "blue" ? "badge-blue" : game.winner === "red" ? "badge-red" : "badge-muted"}">${game.winner ? (game.winner === "blue" ? "蓝方胜" : "红方胜") : "选角中"}</span>
