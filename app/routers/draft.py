@@ -11,10 +11,12 @@ from app.services.draft import (
     create_draft_session,
     delete_series,
     execute_action,
+    get_draft_analysis,
     get_draft_state,
     get_series_list,
     get_series_history,
     rename_series,
+    undo_last_action,
 )
 from app.services.recommend import get_recommendations
 
@@ -101,9 +103,23 @@ def api_pick(draft_id: str, payload: DraftActionRequest):
     )
 
 
+@router.post("/draft/{draft_id}/undo")
+def api_undo(draft_id: str):
+    return undo_last_action(draft_id)
+
+
+@router.get("/draft/{draft_id}/analysis")
+def api_analysis(draft_id: str):
+    return get_draft_analysis(draft_id)
+
+
 @router.post("/draft/{draft_id}/recommend")
-def api_recommend(draft_id: str, role: Optional[str] = Query(None)):
-    return get_recommendations(draft_id, role_filter=role)
+def api_recommend(
+    draft_id: str,
+    role: Optional[str] = Query(None),
+    profile: Optional[str] = Query(None, description="Strategy profile: balanced, synergy, counter, comfort"),
+):
+    return get_recommendations(draft_id, role_filter=role, profile=profile)
 
 
 @router.post("/draft/{draft_id}/next-game")

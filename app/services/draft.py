@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import itertools
 import json
 import uuid
 from datetime import datetime, timezone
@@ -363,15 +364,241 @@ def advance_next_game(draft_id: str, winner: Optional[str] = None) -> Dict[str, 
         conn.close()
 
 
+STANDARD_ROLES = ("TOP", "JUG", "MID", "ADC", "SUP")
+
+
+def undo_last_action(draft_id: str) -> Dict[str, Any]:
+    """Undo the most recent ban or pick in the current game of a draft session."""
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM drafts WHERE id = ?", (draft_id,))
+        row = cur.fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail=f"Draft session '{draft_id}' not found")
+        data = row_to_dict(row)
+
+        if data["status"] == "completed":
+            raise HTTPException(status_code=400, detail="Series is already completed; cannot undo")
+
+        games = data.get("games", [])
+        if not games:
+            raise HTTPException(status_code=400, detail="No active game in this draft session")
+        curr_game = games[-1]
+        turn_history = curr_game.get("turn_history", [])
+        if data["current_turn_index"] <= 0 or not turn_history:
+            raise HTTPException(status_code=400, detail="No actions to undo in the current game")
+
+        last_entry = turn_history.pop()
+        bucket_key = f"{last_entry['side']}_{last_entry['action']}s"
+        bucket = curr_game.get(bucket_key, [])
+        if bucket and bucket[-1].get("champion_id") == last_entry.get("champion_id"):
+            bucket.pop()
+        else:
+            curr_game[bucket_key] = [
+                item for item in bucket if item.get("turn_index") != last_entry.get("turn_index")
+            ]
+
+        curr_game["status"] = "in_progress"
+        new_turn_idx = max(0, data["current_turn_index"] - 1)
+        now = datetime.now(timezone.utc).isoformat()
+        cur.execute(
+            """
+            UPDATE drafts
+            SET games = ?, current_turn_index = ?, updated_at = ?
+            WHERE id = ?
+            """,
+            (json.dumps(games), new_turn_idx, now, draft_id),
+        )
+        conn.commit()
+    finally:
+        conn.close()
+
+    return get_draft_state(draft_id)
+
+
+def _compute_side_comfort_map(cur, team_id: str) -> Dict[str, float]:
+    cur.execute("SELECT champion_pool FROM players WHERE team_id = ?", (team_id,))
+    comforts: Dict[str, float] = {}
+    for (r_pool,) in cur.fetchall():
+        pool_list = json.loads(r_pool) if isinstance(r_pool, str) else r_pool
+        for entry in pool_list:
+            cid = entry.get("champion_id")
+            if cid:
+                val = float(entry.get("comfort", 0.6))
+                if cid not in comforts or val > comforts[cid]:
+                    comforts[cid] = val
+    return comforts
+
+
+def get_draft_analysis(draft_id: str) -> Dict[str, Any]:
+    """Compute live Blue vs Red draft edge and Fearless role-pool depletion."""
+    state = get_draft_state(draft_id)
+    curr_game = state["games"][-1]
+    blue_picks = curr_game.get("blue_picks", [])
+    red_picks = curr_game.get("red_picks", [])
+    blue_cids = [p["champion_id"] for p in blue_picks]
+    red_cids = [p["champion_id"] for p in red_picks]
+    picked_all = blue_cids + red_cids
+
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        blue_comforts = _compute_side_comfort_map(cur, state["blue_team_id"])
+        red_comforts = _compute_side_comfort_map(cur, state["red_team_id"])
+
+        matchup_map: Dict[Tuple[str, str], Tuple[float, float, float]] = {}
+        if len(picked_all) >= 2:
+            placeholders = ",".join("?" for _ in picked_all)
+            cur.execute(
+                f"""
+                SELECT champion_a, champion_b, winrate, synergy, counter
+                FROM matchups
+                WHERE champion_a IN ({placeholders}) AND champion_b IN ({placeholders})
+                """,
+                picked_all + picked_all,
+            )
+            for ca, cb, wr, syn, cnt in cur.fetchall():
+                matchup_map[(ca, cb)] = (wr, syn, cnt)
+
+        cur.execute("SELECT id, role FROM champions")
+        all_champs = [(r[0], r[1]) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    def _side_metrics(side_picks: List[Dict[str, Any]], opp_picks: List[Dict[str, Any]], comforts: Dict[str, float]) -> Dict[str, Any]:
+        cids = [p["champion_id"] for p in side_picks]
+        opp_cids = [p["champion_id"] for p in opp_picks]
+        syns = [matchup_map[(ca, cb)][1] for ca, cb in itertools.combinations(cids, 2) if (ca, cb) in matchup_map]
+        wrs = [matchup_map[(ca, cb)][0] for ca in cids for cb in opp_cids if (ca, cb) in matchup_map]
+        cnts = [matchup_map[(ca, cb)][2] for ca in cids for cb in opp_cids if (ca, cb) in matchup_map]
+        comfort_hits = sum(1 for cid in cids if cid in comforts)
+        comfort_vals = [comforts.get(cid, 0.60) for cid in cids]
+
+        avg_syn = round(sum(syns) / len(syns), 4) if syns else 0.0
+        avg_wr = round(sum(wrs) / len(wrs), 4) if wrs else 0.5
+        avg_cnt = round(sum(cnts) / len(cnts), 4) if cnts else 0.0
+        avg_comfort = round(sum(comfort_vals) / len(comfort_vals), 4) if comfort_vals else 0.0
+
+        roles_list = [p.get("role") for p in side_picks if p.get("role")]
+        filled_roles = [r for r in STANDARD_ROLES if r in roles_list]
+        open_roles = [r for r in STANDARD_ROLES if r not in filled_roles]
+
+        norm_syn = max(0.0, min(1.0, (avg_syn + 0.15) / 0.45))
+        norm_cnt = max(0.0, min(1.0, (avg_cnt + 0.25) / 0.50))
+        edge_score = round(0.35 * avg_wr + 0.25 * norm_syn + 0.25 * norm_cnt + 0.15 * (avg_comfort if cids else 0.60), 4)
+
+        return {
+            "picks_count": len(cids),
+            "filled_roles": filled_roles,
+            "open_roles": open_roles,
+            "valid_role_spread": len(set(roles_list)) == len(roles_list),
+            "ally_synergy": avg_syn,
+            "matchup_winrate": avg_wr,
+            "counter_delta": avg_cnt,
+            "comfort_hits": comfort_hits,
+            "mean_comfort": avg_comfort,
+            "edge_score": edge_score,
+        }
+
+    blue_metrics = _side_metrics(blue_picks, red_picks, blue_comforts)
+    red_metrics = _side_metrics(red_picks, blue_picks, red_comforts)
+
+    if len(blue_cids) == 0 and len(red_cids) == 0:
+        favored = "even"
+    elif blue_metrics["edge_score"] > red_metrics["edge_score"] + 0.01:
+        favored = "blue"
+    elif red_metrics["edge_score"] > blue_metrics["edge_score"] + 0.01:
+        favored = "red"
+    else:
+        favored = "even"
+
+    series_locked = set(state.get("series_picked_champions", []))
+    current_used = {
+        c["champion_id"]
+        for c in (
+            curr_game.get("blue_bans", [])
+            + curr_game.get("red_bans", [])
+            + blue_picks
+            + red_picks
+        )
+    }
+
+    fearless_pool = []
+    for role in STANDARD_ROLES:
+        role_cids = [cid for cid, r in all_champs if r == role]
+        locked_cnt = sum(1 for cid in role_cids if cid in series_locked)
+        used_cnt = sum(1 for cid in role_cids if cid in current_used and cid not in series_locked)
+        avail_cnt = len(role_cids) - locked_cnt - used_cnt
+        fearless_pool.append({
+            "role": role,
+            "total": len(role_cids),
+            "series_locked": locked_cnt,
+            "current_used": used_cnt,
+            "available": max(0, avail_cnt),
+            "scarcity": avail_cnt <= 3,
+        })
+
+    return {
+        "draft_id": draft_id,
+        "current_game": state["current_game"],
+        "blue": {"team_id": state["blue_team_id"], "team_name": state["blue_team_name"], **blue_metrics},
+        "red": {"team_id": state["red_team_id"], "team_name": state["red_team_name"], **red_metrics},
+        "favored_side": favored,
+        "edge_diff": round(blue_metrics["edge_score"] - red_metrics["edge_score"], 4),
+        "series_locked_count": len(series_locked),
+        "fearless_pool": fearless_pool,
+    }
+
+
 def get_series_history(draft_id: str) -> Dict[str, Any]:
     state = get_draft_state(draft_id)
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        blue_comforts = _compute_side_comfort_map(cur, state["blue_team_id"])
+        red_comforts = _compute_side_comfort_map(cur, state["red_team_id"])
+        cur.execute("SELECT id, role FROM champions")
+        all_champs = [(r[0], r[1]) for r in cur.fetchall()]
+    finally:
+        conn.close()
+
+    games = state["games"]
+    blue_comfort_picks = sum(
+        1 for g in games for p in g.get("blue_picks", []) if p.get("champion_id") in blue_comforts
+    )
+    red_comfort_picks = sum(
+        1 for g in games for p in g.get("red_picks", []) if p.get("champion_id") in red_comforts
+    )
+    unique_picked = {
+        p.get("champion_id")
+        for g in games
+        for p in (g.get("blue_picks", []) + g.get("red_picks", []))
+        if p.get("champion_id")
+    }
+    completed_games = sum(1 for g in games if g.get("winner") in ("blue", "red"))
+    locked_set = set(state["series_picked_champions"]) | unique_picked
+    remaining_by_role = {
+        role: sum(1 for cid, r in all_champs if r == role and cid not in locked_set)
+        for role in STANDARD_ROLES
+    }
+
     return {
         "draft_id": state["id"],
+        "series_name": state.get("series_name", ""),
         "series_type": state["series_type"],
         "blue_team": {"id": state["blue_team_id"], "name": state["blue_team_name"], "score": state["blue_score"]},
         "red_team": {"id": state["red_team_id"], "name": state["red_team_name"], "score": state["red_score"]},
         "status": state["status"],
         "series_picked_champions": state["series_picked_champions"],
-        "total_games": len(state["games"]),
-        "games": state["games"],
+        "total_games": len(games),
+        "series_summary": {
+            "completed_games": completed_games,
+            "unique_champions_picked": len(unique_picked),
+            "total_champion_pool": len(all_champs),
+            "blue_comfort_picks": blue_comfort_picks,
+            "red_comfort_picks": red_comfort_picks,
+            "remaining_by_role": remaining_by_role,
+        },
+        "games": games,
     }

@@ -17,20 +17,55 @@ ROLE_LABELS_ZH = {
     "SUP": "辅助",
 }
 
+STRATEGY_PROFILES: Dict[str, Dict[str, Any]] = {
+    "balanced": {
+        "label_zh": "均衡默认",
+        "pick_weights": (0.35, 0.25, 0.25, 0.15),   # winrate, synergy, counter, comfort
+        "ban_weights": (0.25, 0.20, 0.25, 0.30),    # meta, enemy_synergy, counter_threat, enemy_comfort
+    },
+    "synergy": {
+        "label_zh": "体系协同",
+        "pick_weights": (0.20, 0.50, 0.15, 0.15),
+        "ban_weights": (0.15, 0.45, 0.20, 0.20),
+    },
+    "counter": {
+        "label_zh": "对线克制",
+        "pick_weights": (0.20, 0.15, 0.50, 0.15),
+        "ban_weights": (0.15, 0.15, 0.50, 0.20),
+    },
+    "comfort": {
+        "label_zh": "绝活优先",
+        "pick_weights": (0.20, 0.15, 0.15, 0.50),
+        "ban_weights": (0.15, 0.15, 0.15, 0.55),
+    },
+}
 
-def _load_team_comforts(cur, team_id: str) -> Tuple[Dict[str, float], Dict[str, str]]:
-    """Return champion_id -> comfort and champion_id -> player_name for a team."""
+
+def _resolve_profile(profile: Optional[str]) -> Tuple[str, Dict[str, Any]]:
+    key = (profile or "balanced").strip().lower()
+    if key not in STRATEGY_PROFILES:
+        valid = ", ".join(STRATEGY_PROFILES.keys())
+        raise HTTPException(status_code=400, detail=f"Invalid recommendation profile '{profile}'. Expected one of: {valid}")
+    return key, STRATEGY_PROFILES[key]
+
+
+def _load_team_comforts(cur, team_id: str) -> Tuple[Dict[str, float], Dict[str, str], Dict[str, Tuple[float, str]]]:
+    """Return champion_id -> comfort, champion_id -> player_name, and (champion_id, role) -> (comfort, name)."""
     cur.execute("SELECT name, role, champion_pool FROM players WHERE team_id = ?", (team_id,))
     comforts: Dict[str, float] = {}
     owners: Dict[str, str] = {}
-    for p_name, _r_role, r_pool in cur.fetchall():
+    by_role: Dict[Tuple[str, str], Tuple[float, str]] = {}
+    for p_name, r_role, r_pool in cur.fetchall():
         pool_list = json.loads(r_pool) if isinstance(r_pool, str) else r_pool
         for entry in pool_list:
             cid = entry.get("champion_id")
             if cid:
-                comforts[cid] = entry.get("comfort", 0.6)
-                owners[cid] = p_name
-    return comforts, owners
+                val = float(entry.get("comfort", 0.6))
+                if cid not in comforts or val > comforts[cid]:
+                    comforts[cid] = val
+                    owners[cid] = p_name
+                by_role[(cid, r_role)] = (val, p_name)
+    return comforts, owners, by_role
 
 
 def _load_relevant_matchups(cur, board_cids: List[str]) -> Dict[Tuple[str, str], Tuple[float, float, float]]:
@@ -52,8 +87,10 @@ def _score_pick_candidate(
     matchup_map: Dict[Tuple[str, str], Tuple[float, float, float]],
     allied_comforts: Dict[str, float],
     allied_owners: Dict[str, str],
+    allied_comforts_by_role: Dict[Tuple[str, str], Tuple[float, str]],
     role_remaining_counts: Dict[str, int],
     is_open_role: bool,
+    weights: Tuple[float, float, float, float] = (0.35, 0.25, 0.25, 0.15),
 ) -> Dict[str, Any]:
     cid = champ["id"]
     base_wr = champ["win_rate"]
@@ -85,10 +122,20 @@ def _score_pick_candidate(
 
     avg_cnt = sum(cnt_scores) / len(cnt_scores) if cnt_scores else 0.0
     avg_wr_vs_enemy = sum(wr_vs_enemies) / len(wr_vs_enemies) if wr_vs_enemies else base_wr
-    comfort = allied_comforts.get(cid, 0.60)
+    if (cid, role) in allied_comforts_by_role:
+        comfort, owner = allied_comforts_by_role[(cid, role)]
+        has_comfort = True
+    elif cid in allied_comforts:
+        comfort = allied_comforts[cid]
+        owner = allied_owners.get(cid, "选手")
+        has_comfort = True
+    else:
+        comfort = 0.60
+        owner = "选手"
+        has_comfort = False
 
     # Spec formula: score = matchup_winrate * w1 + synergy * w2 + counter * w3 + player_comfort * w4
-    w1, w2, w3, w4 = 0.35, 0.25, 0.25, 0.15
+    w1, w2, w3, w4 = weights
     norm_syn = max(0.0, min(1.0, (avg_syn + 0.15) / 0.45))
     norm_cnt = max(0.0, min(1.0, (avg_cnt + 0.25) / 0.50))
     norm_wr = avg_wr_vs_enemy
@@ -115,8 +162,7 @@ def _score_pick_candidate(
     elif cnt_reasons:
         cnt_reasons.sort(key=lambda item: item[0], reverse=True)
         reasons.append(cnt_reasons[0][1])
-    elif cid in allied_comforts:
-        owner = allied_owners.get(cid, "选手")
+    elif has_comfort:
         reasons.append(f"{owner}招牌绝活 (熟练度 {int(round(comfort * 100))}%)")
     else:
         reasons.append("符合当前版本战术节奏")
@@ -126,6 +172,13 @@ def _score_pick_candidate(
         "champion_name": champ["name"],
         "role": role,
         "score": total_score,
+        "score_breakdown": {
+            "mode": "pick",
+            "winrate": {"raw": round(norm_wr, 4), "weight": w1, "contribution": round(norm_wr * w1, 4)},
+            "synergy": {"raw": round(norm_syn, 4), "raw_signed": round(avg_syn, 4), "weight": w2, "contribution": round(norm_syn * w2, 4)},
+            "counter": {"raw": round(norm_cnt, 4), "raw_signed": round(avg_cnt, 4), "weight": w3, "contribution": round(norm_cnt * w3, 4)},
+            "comfort": {"raw": round(comfort, 4), "weight": w4, "contribution": round(comfort * w4, 4)},
+        },
         "reasons": reasons[:3],
     }
 
@@ -137,7 +190,9 @@ def _score_ban_candidate(
     matchup_map: Dict[Tuple[str, str], Tuple[float, float, float]],
     enemy_comforts: Dict[str, float],
     enemy_owners: Dict[str, str],
+    enemy_comforts_by_role: Dict[Tuple[str, str], Tuple[float, str]],
     is_enemy_open_role: bool,
+    weights: Tuple[float, float, float, float] = (0.25, 0.20, 0.25, 0.30),
 ) -> Dict[str, Any]:
     """Score how valuable it is to BAN this champion to deny the opponent."""
     cid = champ["id"]
@@ -170,22 +225,32 @@ def _score_ban_candidate(
                 threat_reasons.append((cnt, f"防止克制我方{ally['champion_name']} (+{cnt:.2f})"))
 
     avg_threat = sum(threat_scores) / len(threat_scores) if threat_scores else 0.0
-    enemy_comfort = enemy_comforts.get(cid, 0.55)
+    role_zh = ROLE_LABELS_ZH.get(role, role)
+    if (cid, role) in enemy_comforts_by_role:
+        enemy_comfort, owner = enemy_comforts_by_role[(cid, role)]
+        has_enemy_comfort = True
+    elif cid in enemy_comforts:
+        enemy_comfort = enemy_comforts[cid]
+        owner = enemy_owners.get(cid, f"对手{role_zh}")
+        has_enemy_comfort = True
+    else:
+        enemy_comfort = 0.55
+        owner = f"对手{role_zh}"
+        has_enemy_comfort = False
 
-    # Denial heuristic weights: opponent comfort + meta threat + counter threat + enemy synergy
+    # Denial heuristic weights: meta threat + enemy synergy + counter threat + opponent comfort
     norm_enemy_syn = max(0.0, min(1.0, (avg_enemy_syn + 0.15) / 0.45))
     norm_threat = max(0.0, min(1.0, (avg_threat + 0.25) / 0.50))
     meta_threat = 0.65 * base_wr + 0.35 * pick_priority
+    bw1, bw2, bw3, bw4 = weights
 
     total_score = round(
-        meta_threat * 0.25 + norm_enemy_syn * 0.20 + norm_threat * 0.25 + enemy_comfort * 0.30,
+        meta_threat * bw1 + norm_enemy_syn * bw2 + norm_threat * bw3 + enemy_comfort * bw4,
         4,
     )
 
     reasons: List[str] = []
-    role_zh = ROLE_LABELS_ZH.get(role, role)
-    if cid in enemy_comforts:
-        owner = enemy_owners.get(cid, f"对手{role_zh}")
+    if has_enemy_comfort:
         reasons.append(f"封锁对手{owner}绝活 (熟练度 {int(round(enemy_comfort * 100))}%)")
     elif is_enemy_open_role:
         reasons.append(f"压缩对手{role_zh}未选位置池")
@@ -204,11 +269,23 @@ def _score_ban_candidate(
         "champion_name": champ["name"],
         "role": role,
         "score": total_score,
+        "score_breakdown": {
+            "mode": "ban",
+            "meta_threat": {"raw": round(meta_threat, 4), "weight": bw1, "contribution": round(meta_threat * bw1, 4)},
+            "enemy_synergy": {"raw": round(norm_enemy_syn, 4), "raw_signed": round(avg_enemy_syn, 4), "weight": bw2, "contribution": round(norm_enemy_syn * bw2, 4)},
+            "counter_threat": {"raw": round(norm_threat, 4), "raw_signed": round(avg_threat, 4), "weight": bw3, "contribution": round(norm_threat * bw3, 4)},
+            "enemy_comfort": {"raw": round(enemy_comfort, 4), "weight": bw4, "contribution": round(enemy_comfort * bw4, 4)},
+        },
         "reasons": reasons[:3],
     }
 
 
-def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dict[str, Any]:
+def get_recommendations(
+    draft_id: str,
+    role_filter: Optional[str] = None,
+    profile: Optional[str] = None,
+) -> Dict[str, Any]:
+    profile_key, profile_cfg = _resolve_profile(profile)
     conn = get_connection()
     try:
         cur = conn.cursor()
@@ -220,7 +297,7 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
 
         turn_idx = data["current_turn_index"]
         if turn_idx >= len(DRAFT_TURNS):
-            return {"recommendations": []}
+            return {"draft_id": draft_id, "profile": profile_key, "recommendations": []}
 
         curr_turn = DRAFT_TURNS[turn_idx]
         current_side = curr_turn["side"]
@@ -240,9 +317,10 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
         )
         current_used_cids = {c["champion_id"] for c in all_current}
 
-        excluded_cids = current_used_cids.copy()
-        if current_action == "pick":
-            excluded_cids.update(series_picked)
+        # Exclude both current-game used AND Fearless-locked champions for BOTH picks and bans
+        # (never recommend wasting a ban on a champion already locked from earlier games in the series).
+        excluded_cids = current_used_cids | series_picked
+        excluded_fearless_count = len(series_picked - current_used_cids)
 
         allied_picks = curr_game.get("blue_picks" if current_side == "blue" else "red_picks", [])
         enemy_picks = curr_game.get("red_picks" if current_side == "blue" else "blue_picks", [])
@@ -252,12 +330,15 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
         allied_open_roles = [r for r in STANDARD_ROLES if r not in allied_filled_roles]
         enemy_open_roles = [r for r in STANDARD_ROLES if r not in enemy_filled_roles]
 
-        allied_comforts, allied_owners = _load_team_comforts(cur, current_team_id)
-        enemy_comforts, enemy_owners = _load_team_comforts(cur, enemy_team_id)
+        allied_comforts, allied_owners, allied_by_role = _load_team_comforts(cur, current_team_id)
+        enemy_comforts, enemy_owners, enemy_by_role = _load_team_comforts(cur, enemy_team_id)
 
         cur.execute("SELECT id, name, title, role, win_rate, pick_rate, ban_rate FROM champions")
         champs = [dict(c) for c in cur.fetchall()]
         legal_candidates = [c for c in champs if c["id"] not in excluded_cids]
+        if not legal_candidates:
+            # Extreme fallback for custom/manual bans exhausting pool
+            legal_candidates = [c for c in champs if c["id"] not in current_used_cids]
 
         # Count remaining legal champions per role (excluding Fearless locks for scarcity alerts)
         pick_unavailable = current_used_cids | series_picked
@@ -287,6 +368,7 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
         board_cids = [c["champion_id"] for c in allied_picks] + [c["champion_id"] for c in enemy_picks]
         matchup_map = _load_relevant_matchups(cur, board_cids)
 
+        active_weights = profile_cfg["pick_weights"] if current_action == "pick" else profile_cfg["ban_weights"]
         scored_candidates: List[Dict[str, Any]] = []
         for c in candidate_champs:
             if current_action == "pick":
@@ -298,8 +380,10 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
                         matchup_map=matchup_map,
                         allied_comforts=allied_comforts,
                         allied_owners=allied_owners,
+                        allied_comforts_by_role=allied_by_role,
                         role_remaining_counts=role_remaining_counts,
                         is_open_role=(c["role"] in allied_open_roles),
+                        weights=active_weights,
                     )
                 )
             else:
@@ -311,7 +395,9 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
                         matchup_map=matchup_map,
                         enemy_comforts=enemy_comforts,
                         enemy_owners=enemy_owners,
+                        enemy_comforts_by_role=enemy_by_role,
                         is_enemy_open_role=(c["role"] in enemy_open_roles),
+                        weights=active_weights,
                     )
                 )
 
@@ -324,8 +410,12 @@ def get_recommendations(draft_id: str, role_filter: Optional[str] = None) -> Dic
             "turn_index": turn_idx,
             "side": current_side,
             "action": current_action,
+            "profile": profile_key,
+            "profile_label": profile_cfg["label_zh"],
+            "weights": list(active_weights),
             "target_roles": target_roles,
             "role_filter_applied": role_filter_applied,
+            "excluded_fearless_count": excluded_fearless_count,
             "scarcity_alert_roles": scarcity_alert_roles,
             "recommendations": top3,
         }

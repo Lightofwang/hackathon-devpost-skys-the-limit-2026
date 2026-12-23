@@ -52,12 +52,12 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
 
         team = row_to_dict(team_row)
 
-        # Fetch recent matches for this team
+        # Fetch recent matches for this team (deterministic tie-breaker on id)
         cur.execute(
             """
             SELECT * FROM matches
             WHERE team_id = ? OR opponent_id = ?
-            ORDER BY played_at DESC
+            ORDER BY played_at DESC, id DESC
             LIMIT ?
             """,
             (team_id, team_id, matches_requested),
@@ -162,11 +162,18 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
         cur.execute("SELECT id, name FROM teams")
         team_names = {row[0]: row[1] for row in cur.fetchall()}
         objective_timeline = []
+        timeline_has_estimated = False
         for match in matches:
             opponent_id = match["opponent_id"] if match["team_id"] == team_id else match["team_id"]
-            events = (match.get("objectives") or {}).get("timeline", [])
-            if not events:
+            raw_events = (match.get("objectives") or {}).get("timeline", [])
+            if not raw_events:
                 events = _estimate_objective_timeline(match)
+                if events:
+                    timeline_has_estimated = True
+            else:
+                events = raw_events
+                if any(ev.get("estimated") for ev in events):
+                    timeline_has_estimated = True
             objective_timeline.append({
                 "match_id": match["id"],
                 "played_at": match["played_at"],
@@ -238,7 +245,7 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
             "gold_diff_curve": avg_curve,
             "recent_matches": matches,
             "objective_timeline": objective_timeline,
-            "objective_timeline_is_estimated": True,
+            "objective_timeline_is_estimated": timeline_has_estimated,
         }
         if analyzed_count < matches_requested:
             result["warning"] = f"matches_analyzed ({analyzed_count}) < requested ({matches_requested})"

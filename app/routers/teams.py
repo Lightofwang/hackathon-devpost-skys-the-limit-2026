@@ -46,7 +46,7 @@ def get_team(team_id: str):
         team["players"] = [row_to_dict(p) for p in cur.fetchall()]
 
         cur.execute(
-            "SELECT * FROM matches WHERE team_id = ? OR opponent_id = ? ORDER BY played_at DESC LIMIT 5",
+            "SELECT * FROM matches WHERE team_id = ? OR opponent_id = ? ORDER BY played_at DESC, id DESC LIMIT 5",
             (team_id, team_id),
         )
         team["recent_matches"] = [row_to_dict(m) for m in cur.fetchall()]
@@ -80,11 +80,11 @@ def list_matches(
         cur = conn.cursor()
         if team_id:
             cur.execute(
-                "SELECT * FROM matches WHERE team_id = ? OR opponent_id = ? ORDER BY played_at DESC LIMIT ?",
+                "SELECT * FROM matches WHERE team_id = ? OR opponent_id = ? ORDER BY played_at DESC, id DESC LIMIT ?",
                 (team_id, team_id, limit),
             )
         else:
-            cur.execute("SELECT * FROM matches ORDER BY played_at DESC LIMIT ?", (limit,))
+            cur.execute("SELECT * FROM matches ORDER BY played_at DESC, id DESC LIMIT ?", (limit,))
         rows = cur.fetchall()
         return [row_to_dict(r) for r in rows]
     finally:

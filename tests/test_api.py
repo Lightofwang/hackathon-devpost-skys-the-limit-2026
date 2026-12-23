@@ -191,7 +191,8 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertIn("champion_preferences", report)
         self.assertLessEqual(len(report["champion_preferences"]), 5)
         self.assertIn("objective_timeline", report)
-        self.assertTrue(report["objective_timeline_is_estimated"])
+        # Seeded matches carry stored synthetic timeline events, so flag should honestly report False
+        self.assertFalse(report["objective_timeline_is_estimated"])
         self.assertTrue(report["objective_timeline"])
         event_matches = [match for match in report["objective_timeline"] if match["events"]]
         self.assertTrue(event_matches)
@@ -226,6 +227,30 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertTrue(events)
         self.assertTrue(all(event["estimated"] for event in events))
         self.assertTrue(all(event["minute"] < 30 for event in events))
+
+    def test_scout_timeline_estimated_flag_honest(self):
+        """Verify objective_timeline_is_estimated turns True when a match lacks stored timeline events."""
+        import json
+        from app.db import get_connection
+        from app.services.scout import generate_scout_report
+
+        conn = get_connection()
+        try:
+            row = conn.execute(
+                "SELECT id, objectives FROM matches WHERE team_id = 't01' OR opponent_id = 't01' ORDER BY played_at DESC, id DESC LIMIT 1"
+            ).fetchone()
+            original_objs = row["objectives"]
+            stripped = json.loads(original_objs)
+            stripped.pop("timeline", None)
+            with conn:
+                conn.execute("UPDATE matches SET objectives = ? WHERE id = ?", (json.dumps(stripped), row["id"]))
+
+            report = generate_scout_report("t01", matches_requested=5)
+            self.assertTrue(report["objective_timeline_is_estimated"])
+        finally:
+            with conn:
+                conn.execute("UPDATE matches SET objectives = ? WHERE id = ?", (original_objs, row["id"]))
+            conn.close()
 
     # -------------------------------------------------------------
     # 4. Draft Simulator & Fearless Draft Rules
@@ -479,12 +504,168 @@ class TestDraftLensAPI(unittest.TestCase):
         })
         self.assertEqual(res_legal.status_code, 200)
 
-        # Verify series history
+        # Verify series history includes summary metrics
         hist_resp = self.client.get(f"/api/draft/{draft_id}/history")
         self.assertEqual(hist_resp.status_code, 200)
         hist = hist_resp.json()
         self.assertEqual(hist["total_games"], 2)
         self.assertEqual(hist["blue_team"]["score"], 1)
+        self.assertIn("series_summary", hist)
+        summary = hist["series_summary"]
+        self.assertEqual(summary["completed_games"], 1)
+        self.assertEqual(summary["unique_champions_picked"], 11)
+        self.assertEqual(summary["total_champion_pool"], 60)
+        self.assertIn("remaining_by_role", summary)
+        self.assertEqual(sum(summary["remaining_by_role"].values()), 49)
+
+    def test_ban_recommend_excludes_fearless_locked(self):
+        """Game 2 Ban recommendations must never waste a ban on Fearless-locked champions."""
+        draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO3",
+        }).json()["id"]
+
+        game1_picks = set()
+        for turn in DRAFT_TURNS:
+            rec_data = self.client.post(f"/api/draft/{draft_id}/recommend").json()
+            cid = rec_data["recommendations"][0]["champion_id"]
+            endpoint = "/ban" if turn["action"] == "ban" else "/pick"
+            res = self.client.post(f"/api/draft/{draft_id}{endpoint}", json={
+                "champion_id": cid,
+                "side": turn["side"],
+            })
+            self.assertEqual(res.status_code, 200)
+            if turn["action"] == "pick":
+                game1_picks.add(cid)
+
+        self.client.post(f"/api/draft/{draft_id}/next-game", json={"winner": "blue"})
+
+        # Check all 6 Phase-1 bans in Game 2 exclude every Game 1 picked champion
+        for i in range(6):
+            rec = self.client.post(f"/api/draft/{draft_id}/recommend").json()
+            self.assertEqual(rec["action"], "ban")
+            self.assertEqual(rec["excluded_fearless_count"], 10)
+            for item in rec["recommendations"]:
+                self.assertNotIn(
+                    item["champion_id"],
+                    game1_picks,
+                    f"Ban recommendation wasted slot on Fearless-locked {item['champion_id']}",
+                )
+            chosen = rec["recommendations"][0]["champion_id"]
+            turn = DRAFT_TURNS[i]
+            self.assertEqual(
+                self.client.post(
+                    f"/api/draft/{draft_id}/ban",
+                    json={"champion_id": chosen, "side": turn["side"]},
+                ).status_code,
+                200,
+            )
+
+    def test_recommend_profiles_and_breakdown(self):
+        """Recommendation profiles return matching weights and transparent factor breakdown."""
+        draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO3",
+        }).json()["id"]
+
+        # Invalid profile returns 400
+        bad = self.client.post(f"/api/draft/{draft_id}/recommend?profile=invalid_mode")
+        self.assertEqual(bad.status_code, 400)
+        self.assertIn("Invalid recommendation profile", bad.json()["detail"])
+
+        # Test ban turn breakdown
+        ban_rec = self.client.post(f"/api/draft/{draft_id}/recommend?profile=comfort").json()
+        self.assertEqual(ban_rec["profile"], "comfort")
+        self.assertEqual(ban_rec["weights"], [0.15, 0.15, 0.15, 0.55])
+        top_ban = ban_rec["recommendations"][0]
+        bd = top_ban["score_breakdown"]
+        self.assertEqual(bd["mode"], "ban")
+        reconstructed = sum(bd[k]["contribution"] for k in ("meta_threat", "enemy_synergy", "counter_threat", "enemy_comfort"))
+        self.assertAlmostEqual(reconstructed, top_ban["score"], places=3)
+
+        # Advance through Phase 1 bans to Turn 6 (Blue Pick 1)
+        for i in range(6):
+            turn = DRAFT_TURNS[i]
+            cid = f"c{i+1:03d}"
+            self.client.post(f"/api/draft/{draft_id}/ban", json={"champion_id": cid, "side": turn["side"]})
+
+        for profile in ("balanced", "synergy", "counter", "comfort"):
+            rec = self.client.post(f"/api/draft/{draft_id}/recommend?profile={profile}").json()
+            self.assertEqual(rec["profile"], profile)
+            self.assertEqual(len(rec["recommendations"]), 3)
+            top = rec["recommendations"][0]
+            pbd = top["score_breakdown"]
+            self.assertEqual(pbd["mode"], "pick")
+            reconstructed = sum(pbd[k]["contribution"] for k in ("winrate", "synergy", "counter", "comfort"))
+            self.assertAlmostEqual(reconstructed, top["score"], places=3)
+
+    def test_draft_undo_turn(self):
+        """Undo rolls back bans and picks cleanly and rejects empty/completed games."""
+        draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO1",
+        }).json()["id"]
+
+        # Nothing to undo yet
+        empty_undo = self.client.post(f"/api/draft/{draft_id}/undo")
+        self.assertEqual(empty_undo.status_code, 400)
+
+        # Ban c001, undo, re-ban c002
+        self.client.post(f"/api/draft/{draft_id}/ban", json={"champion_id": "c001", "side": "blue"})
+        undone = self.client.post(f"/api/draft/{draft_id}/undo")
+        self.assertEqual(undone.status_code, 200)
+        state = undone.json()
+        self.assertEqual(state["current_turn_index"], 0)
+        self.assertEqual(len(state["games"][0]["blue_bans"]), 0)
+        # Re-banning c001 must succeed now
+        reban = self.client.post(f"/api/draft/{draft_id}/ban", json={"champion_id": "c001", "side": "blue"})
+        self.assertEqual(reban.status_code, 200)
+        self.assertEqual(reban.json()["current_turn_index"], 1)
+
+        # Finish BO1 and verify undo is blocked after series completion
+        for i in range(1, len(DRAFT_TURNS)):
+            turn = DRAFT_TURNS[i]
+            ep = "/ban" if turn["action"] == "ban" else "/pick"
+            self.client.post(f"/api/draft/{draft_id}{ep}", json={"champion_id": f"c{i+1:03d}", "side": turn["side"]})
+        # Undo allowed before settling winner (turn 20 -> turn 19)
+        pre_settle_undo = self.client.post(f"/api/draft/{draft_id}/undo")
+        self.assertEqual(pre_settle_undo.status_code, 200)
+        self.assertEqual(pre_settle_undo.json()["current_turn_index"], 19)
+        self.assertFalse(pre_settle_undo.json()["game_completed"])
+        # Re-pick last turn and settle BO1
+        self.client.post(f"/api/draft/{draft_id}/pick", json={"champion_id": "c020", "side": "red"})
+        self.client.post(f"/api/draft/{draft_id}/next-game", json={"winner": "blue"})
+        completed_undo = self.client.post(f"/api/draft/{draft_id}/undo")
+        self.assertEqual(completed_undo.status_code, 400)
+
+    def test_draft_live_analysis(self):
+        """Analysis endpoint returns symmetric matchup winrate, counter delta, and Fearless pool health."""
+        draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO3",
+        }).json()["id"]
+
+        for i in range(12):  # 6 bans + 6 picks (3 per side)
+            turn = DRAFT_TURNS[i]
+            ep = "/ban" if turn["action"] == "ban" else "/pick"
+            cid = f"c{i+1:03d}"
+            res = self.client.post(f"/api/draft/{draft_id}{ep}", json={"champion_id": cid, "side": turn["side"]})
+            self.assertEqual(res.status_code, 200)
+
+        analysis_resp = self.client.get(f"/api/draft/{draft_id}/analysis")
+        self.assertEqual(analysis_resp.status_code, 200)
+        data = analysis_resp.json()
+        self.assertEqual(data["blue"]["picks_count"], 3)
+        self.assertEqual(data["red"]["picks_count"], 3)
+        self.assertAlmostEqual(data["blue"]["matchup_winrate"] + data["red"]["matchup_winrate"], 1.0, places=2)
+        self.assertAlmostEqual(data["blue"]["counter_delta"] + data["red"]["counter_delta"], 0.0, places=2)
+        self.assertIn(data["favored_side"], ("blue", "red", "even"))
+        self.assertEqual(len(data["fearless_pool"]), 5)
+        self.assertEqual(sum(row["available"] for row in data["fearless_pool"]), 48)
 
     # -------------------------------------------------------------
     # 5. Static Assets & Runtime Contract
