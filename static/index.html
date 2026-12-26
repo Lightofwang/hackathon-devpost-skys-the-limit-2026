@@ -197,155 +197,278 @@
         <div class="section-header">
           <div>
             <h1 class="section-title">宏观侦察报告</h1>
-            <p class="section-subtitle">按最近 N 场对局聚合目标控制率、经济曲线、阵容偏好与事件时间轴</p>
+            <p class="section-subtitle">单队宏观画像复盘，或双队赛前 H2H 备战简报与 Ban 位蓝图</p>
+          </div>
+          <div class="segmented-control" role="tablist" aria-label="侦察视图模式">
+            <button type="button" role="tab" id="scout-tab-single" class="seg-btn active" aria-selected="true" onclick="switchScoutMode('single')">单队宏观画像</button>
+            <button type="button" role="tab" id="scout-tab-matchup" class="seg-btn" aria-selected="false" onclick="switchScoutMode('matchup')">赛前对阵备战 (H2H)</button>
           </div>
         </div>
 
-        <!-- Query Form -->
-        <div class="scout-controls">
-          <div class="form-group" style="flex: 2; min-width: 220px;">
-            <label class="form-label" for="scout-team-select">选择对手战队</label>
-            <select id="scout-team-select" class="form-select"></select>
+        <!-- Mode A: Single Team Scouting -->
+        <div id="scout-mode-single">
+          <!-- Query Form -->
+          <div class="scout-controls">
+            <div class="form-group" style="flex: 2; min-width: 220px;">
+              <label class="form-label" for="scout-team-select">选择对手战队</label>
+              <select id="scout-team-select" class="form-select"></select>
+            </div>
+            <div class="form-group" style="flex: 1; min-width: 150px;">
+              <label class="form-label" for="scout-matches-count">分析对局场次</label>
+              <select id="scout-matches-count" class="form-select">
+                <option value="5">最近 5 场</option>
+                <option value="10">最近 10 场</option>
+                <option value="20">最近 20 场</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" onclick="fetchScoutReport()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              生成侦察报告
+            </button>
+            <button type="button" class="btn btn-secondary" onclick="exportScoutReport()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
+              导出 JSON
+            </button>
           </div>
-          <div class="form-group" style="flex: 1; min-width: 150px;">
-            <label class="form-label" for="scout-matches-count">分析对局场次</label>
-            <select id="scout-matches-count" class="form-select">
-              <option value="5">最近 5 场</option>
-              <option value="10">最近 10 场</option>
-              <option value="20">最近 20 场</option>
-            </select>
-          </div>
-          <button type="button" class="btn btn-primary" onclick="fetchScoutReport()">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
-            生成侦察报告
-          </button>
-          <button type="button" class="btn btn-secondary" onclick="exportScoutReport()">
-            <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="7 10 12 15 17 10"/><line x1="12" y1="15" x2="12" y2="3"/></svg>
-            导出 JSON
-          </button>
-        </div>
 
-        <!-- Scout Empty Notice -->
-        <div id="scout-empty-notice" class="empty-state">
-          <div class="empty-state-icon" aria-hidden="true">
-            <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
+          <!-- Scout Empty Notice -->
+          <div id="scout-empty-notice" class="empty-state">
+            <div class="empty-state-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="9"/><circle cx="12" cy="12" r="5"/><circle cx="12" cy="12" r="1"/></svg>
+            </div>
+            <h3>选择对手并生成宏观报告</h3>
+            <p style="margin-top: 6px; font-size: 13px;">系统将在本地即时聚合近 N 场对局的经济差曲线、中立目标控制率与绝活英雄偏好。</p>
           </div>
-          <h3>选择对手并生成宏观报告</h3>
-          <p style="margin-top: 6px; font-size: 13px;">系统将在本地即时聚合近 N 场对局的经济差曲线、中立目标控制率与绝活英雄偏好。</p>
-        </div>
 
-        <!-- Scout Result Panel -->
-        <div id="scout-result-panel" style="display: none;">
-          <div class="scout-summary-banner">
-            <span class="scout-summary-icon" aria-hidden="true">
-              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
-            </span>
-            <div style="flex: 1;">
-              <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 5px;">
-                <strong style="color: var(--accent-light); font-size: 12px; letter-spacing: 0.04em;">教练决策画像总结</strong>
-                <span id="scout-comp-pref" class="badge badge-gold">--</span>
+          <!-- Scout Result Panel -->
+          <div id="scout-result-panel" style="display: none;">
+            <div class="scout-summary-banner">
+              <span class="scout-summary-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/></svg>
+              </span>
+              <div style="flex: 1;">
+                <div style="display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 5px;">
+                  <strong style="color: var(--accent-light); font-size: 12px; letter-spacing: 0.04em;">教练决策画像总结</strong>
+                  <span id="scout-comp-pref" class="badge badge-gold">--</span>
+                </div>
+                <div id="scout-summary-text" class="scout-summary-text">--</div>
               </div>
-              <div id="scout-summary-text" class="scout-summary-text">--</div>
             </div>
-          </div>
 
-          <div class="stat-grid">
-            <div class="stat-card">
-              <span class="stat-label">15 分钟经济差</span>
-              <div id="scout-stat-gold15" class="stat-value">--</div>
-              <span class="stat-desc">对线期整体经济主导权</span>
+            <div class="stat-grid">
+              <div class="stat-card">
+                <span class="stat-label">15 分钟经济差</span>
+                <div id="scout-stat-gold15" class="stat-value">--</div>
+                <span class="stat-desc">对线期整体经济主导权</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">场均视野分</span>
+                <div id="scout-stat-vision" class="stat-value">--</div>
+                <span class="stat-desc">全图眼位与排眼控制</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">一血率 (FB)</span>
+                <div id="scout-stat-fb" class="stat-value">--</div>
+                <span class="stat-desc">前期主动进攻倾向</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">样本场次</span>
+                <div id="scout-stat-analyzed" class="stat-value">--</div>
+                <span class="stat-desc">实际聚合完成对局</span>
+              </div>
             </div>
-            <div class="stat-card">
-              <span class="stat-label">场均视野分</span>
-              <div id="scout-stat-vision" class="stat-value">--</div>
-              <span class="stat-desc">全图眼位与排眼控制</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-label">一血率 (FB)</span>
-              <div id="scout-stat-fb" class="stat-value">--</div>
-              <span class="stat-desc">前期主动进攻倾向</span>
-            </div>
-            <div class="stat-card">
-              <span class="stat-label">样本场次</span>
-              <div id="scout-stat-analyzed" class="stat-value">--</div>
-              <span class="stat-desc">实际聚合完成对局</span>
-            </div>
-          </div>
 
-          <div class="scout-charts-grid">
-            <div class="panel" style="margin-bottom: 0;">
+            <div class="scout-charts-grid">
+              <div class="panel" style="margin-bottom: 0;">
+                <div class="panel-header">
+                  <div class="panel-title">5~30 分钟经济差走势曲线</div>
+                  <span class="badge badge-blue">Canvas 渲染</span>
+                </div>
+                <div class="chart-container">
+                  <canvas id="gold-diff-canvas" width="600" height="260" style="width: 100%; height: 100%;"></canvas>
+                </div>
+              </div>
+
+              <div class="panel" style="margin-bottom: 0;">
+                <div class="panel-header">
+                  <div class="panel-title">中立资源控制率</div>
+                  <span class="badge badge-gold">胜负手指标</span>
+                </div>
+                <div class="objective-bars">
+                  <div>
+                    <div class="objective-bar-row">
+                      <span>小龙控制率 (Dragon)</span>
+                      <strong id="label-dragon" style="color: var(--blue-light);">--</strong>
+                    </div>
+                    <div class="progress-track">
+                      <div id="bar-dragon" class="progress-fill" style="width: 0%; background: var(--blue-team);"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="objective-bar-row">
+                      <span>峡谷先锋控制率 (Herald)</span>
+                      <strong id="label-herald" style="color: #365e96;">--</strong>
+                    </div>
+                    <div class="progress-track">
+                      <div id="bar-herald" class="progress-fill" style="width: 0%; background: #4f7ab8;"></div>
+                    </div>
+                  </div>
+                  <div>
+                    <div class="objective-bar-row">
+                      <span>大龙/男爵控制率 (Baron)</span>
+                      <strong id="label-baron" style="color: var(--gold-light);">--</strong>
+                    </div>
+                    <div class="progress-track">
+                      <div id="bar-baron" class="progress-fill" style="width: 0%; background: var(--gold);"></div>
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <div class="panel">
               <div class="panel-header">
-                <div class="panel-title">5~30 分钟经济差走势曲线</div>
-                <span class="badge badge-blue">Canvas 渲染</span>
+                <div class="panel-title">中立目标事件时间轴</div>
+                <span id="scout-timeline-badge" class="badge badge-muted">内置虚构样例时点</span>
               </div>
-              <div class="chart-container">
-                <canvas id="gold-diff-canvas" width="600" height="260" style="width: 100%; height: 100%;"></canvas>
+              <div id="scout-objective-timeline"></div>
+              <div style="font-size: 12px; color: var(--text-dim); margin-top: 10px; display: flex; gap: 14px; flex-wrap: wrap; align-items: center;">
+                <span>蓝圈：目标战队控得 · 红圈：对手控得</span>
+                <span style="display: inline-flex; align-items: center; gap: 4px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 3l6 7-3 11H9L6 10l6-7z"/></svg> 小龙</span>
+                <span style="display: inline-flex; align-items: center; gap: 4px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/></svg> 先锋</span>
+                <span style="display: inline-flex; align-items: center; gap: 4px;"><svg width="12" height="12" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" aria-hidden="true"><polygon points="12 2 15 9 22 9 16.5 14 18.5 21 12 17 5.5 21 7.5 14 2 9 9 9 12 2"/></svg> 男爵</span>
+                <span>（内置虚构样例数据）</span>
               </div>
             </div>
 
-            <div class="panel" style="margin-bottom: 0;">
+            <div class="panel">
               <div class="panel-header">
-                <div class="panel-title">中立资源控制率</div>
-                <span class="badge badge-gold">胜负手指标</span>
+                <div class="panel-title">战队招牌英雄偏好</div>
+                <span class="badge badge-blue">Top 5 偏好度</span>
               </div>
-              <div class="objective-bars">
-                <div>
-                  <div class="objective-bar-row">
-                    <span>小龙控制率 (Dragon)</span>
-                    <strong id="label-dragon" style="color: var(--blue-light);">--</strong>
-                  </div>
-                  <div class="progress-track">
-                    <div id="bar-dragon" class="progress-fill" style="width: 0%; background: var(--blue-team);"></div>
-                  </div>
-                </div>
-                <div>
-                  <div class="objective-bar-row">
-                    <span>峡谷先锋控制率 (Herald)</span>
-                    <strong id="label-herald" style="color: #365e96;">--</strong>
-                  </div>
-                  <div class="progress-track">
-                    <div id="bar-herald" class="progress-fill" style="width: 0%; background: #4f7ab8;"></div>
-                  </div>
-                </div>
-                <div>
-                  <div class="objective-bar-row">
-                    <span>大龙/男爵控制率 (Baron)</span>
-                    <strong id="label-baron" style="color: var(--gold-light);">--</strong>
-                  </div>
-                  <div class="progress-track">
-                    <div id="bar-baron" class="progress-fill" style="width: 0%; background: var(--gold);"></div>
-                  </div>
-                </div>
+              <div class="data-table-wrapper">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>位置</th>
+                      <th>英雄名称</th>
+                      <th>选取偏好度</th>
+                      <th>偏好可视化</th>
+                    </tr>
+                  </thead>
+                  <tbody id="scout-prefs-tbody"></tbody>
+                </table>
               </div>
             </div>
           </div>
+        </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <div class="panel-title">中立目标事件时间轴</div>
-              <span id="scout-timeline-badge" class="badge badge-muted">内置虚构样例时点</span>
+        <!-- Mode B: Head-to-Head Matchup Prep Briefing -->
+        <div id="scout-mode-matchup" style="display: none;">
+          <div class="scout-controls">
+            <div class="form-group" style="flex: 1.5; min-width: 190px;">
+              <label class="form-label" for="matchup-our-team" style="color: var(--blue-light);">我方战队 (蓝方视角)</label>
+              <select id="matchup-our-team" class="form-select"></select>
             </div>
-            <div id="scout-objective-timeline"></div>
-            <div style="font-size: 12px; color: var(--text-dim); margin-top: 10px;">说明：蓝圈为目标战队控得，红圈为对手控得。数据来源于本地虚构样例集。</div>
+            <div class="draft-vs-label">VS</div>
+            <div class="form-group" style="flex: 1.5; min-width: 190px;">
+              <label class="form-label" for="matchup-opp-team" style="color: var(--red-light);">对手战队 (红方视角)</label>
+              <select id="matchup-opp-team" class="form-select"></select>
+            </div>
+            <div class="form-group" style="flex: 0.9; min-width: 130px;">
+              <label class="form-label" for="matchup-matches-count">近期样本</label>
+              <select id="matchup-matches-count" class="form-select">
+                <option value="5">最近 5 场</option>
+                <option value="10" selected>最近 10 场</option>
+                <option value="20">最近 20 场</option>
+              </select>
+            </div>
+            <button type="button" class="btn btn-primary" onclick="fetchMatchupScout()">
+              <svg width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="11" cy="11" r="8"/><line x1="21" y1="21" x2="16.65" y2="16.65"/></svg>
+              生成对阵简报
+            </button>
+            <button type="button" class="btn btn-secondary" onclick="exportMatchupScout()">导出 JSON</button>
           </div>
 
-          <div class="panel">
-            <div class="panel-header">
-              <div class="panel-title">战队招牌英雄偏好</div>
-              <span class="badge badge-blue">Top 5 偏好度</span>
+          <div id="matchup-empty-notice" class="empty-state">
+            <div class="empty-state-icon" aria-hidden="true">
+              <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><path d="M16 3h5v5"/><path d="M8 3H3v5"/><path d="M12 22v-8.3a4 4 0 0 0-1.172-2.872L3 3"/><path d="m15 9 6-6"/></svg>
             </div>
-            <div class="data-table-wrapper">
-              <table class="data-table">
-                <thead>
-                  <tr>
-                    <th>位置</th>
-                    <th>英雄名称</th>
-                    <th>选取偏好度</th>
-                    <th>偏好可视化</th>
-                  </tr>
-                </thead>
-                <tbody id="scout-prefs-tbody"></tbody>
-              </table>
+            <h3>对比我方与对手的赛前画像</h3>
+            <p style="margin-top: 6px; font-size: 13px;">汇总历史直接交手记录、宏观指标差值、五位置英雄池争抢清单与赛前 Top 3 封锁蓝图。</p>
+          </div>
+
+          <div id="matchup-result-panel" style="display: none;">
+            <div class="scout-summary-banner">
+              <span class="scout-summary-icon" aria-hidden="true">
+                <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.75" stroke-linecap="round" stroke-linejoin="round"><polygon points="12 2 2 7 12 12 22 7 12 2"/><polyline points="2 17 12 22 22 17"/><polyline points="2 12 12 17 22 12"/></svg>
+              </span>
+              <div style="flex: 1; min-width: 0;">
+                <div style="display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-wrap: wrap; margin-bottom: 6px;">
+                  <div style="display: flex; align-items: center; gap: 8px; flex-wrap: wrap;">
+                    <strong style="color: var(--accent-light); font-size: 12px; letter-spacing: 0.04em;">赛前博弈窗口与胜负手</strong>
+                    <span id="matchup-timing-badge" class="badge badge-gold">--</span>
+                  </div>
+                  <button type="button" class="btn btn-secondary btn-sm" onclick="launchDraftFromMatchup()">
+                    <svg width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.9" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><polygon points="5 3 19 12 5 21 5 3"/></svg>
+                    以此对阵进入选角模拟
+                  </button>
+                </div>
+                <div id="matchup-clash-headline" class="scout-summary-text" style="margin-bottom: 10px;">--</div>
+                <ul id="matchup-win-conditions" class="matchup-bullets"></ul>
+              </div>
+            </div>
+
+            <div class="stat-grid">
+              <div class="stat-card">
+                <span class="stat-label">历史直接交手</span>
+                <div id="matchup-stat-h2h" class="stat-value">--</div>
+                <span id="matchup-stat-h2h-note" class="stat-desc">--</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">15 分钟经济差值</span>
+                <div id="matchup-stat-gd15" class="stat-value">--</div>
+                <span id="matchup-stat-gd15-sub" class="stat-desc">我方 vs 对手</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">场均视野分差值</span>
+                <div id="matchup-stat-vision" class="stat-value">--</div>
+                <span id="matchup-stat-vision-sub" class="stat-desc">我方 vs 对手</span>
+              </div>
+              <div class="stat-card">
+                <span class="stat-label">小龙 / 男爵差值</span>
+                <div id="matchup-stat-obj" class="stat-value" style="font-size: 24px;">--</div>
+                <span id="matchup-stat-obj-sub" class="stat-desc">一血率差值 --</span>
+              </div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">赛前 Top 3 封锁蓝图 (针对对手绝活)</div>
+                <span class="badge badge-red">基于舒适度 / 独有性 / 胜率</span>
+              </div>
+              <div id="matchup-ban-blueprint" class="recommend-cards-grid"></div>
+            </div>
+
+            <div class="panel">
+              <div class="panel-header">
+                <div class="panel-title">五位置英雄池对位与争抢矩阵</div>
+                <span class="badge badge-blue">Fearless 备战清单</span>
+              </div>
+              <div class="data-table-wrapper">
+                <table class="data-table">
+                  <thead>
+                    <tr>
+                      <th>位置</th>
+                      <th>选手对位 (KDA 差)</th>
+                      <th>双方争抢英雄</th>
+                      <th>对手独有威胁</th>
+                      <th>我方绝活优势</th>
+                    </tr>
+                  </thead>
+                  <tbody id="matchup-roles-tbody"></tbody>
+                </table>
+              </div>
             </div>
           </div>
         </div>
@@ -470,23 +593,24 @@
             </div>
           </div>
 
-          <!-- Fearless Locked Strip -->
-          <div class="draft-info-strip draft-info-strip-inline">
-            <div class="draft-strip-title">
-              <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
-              <span>全局 Fearless 锁定池</span>
-              <span id="fearless-locked-count" class="badge badge-red">0 位</span>
+          <!-- Fearless Locked + Series History (Compact Paired Row) -->
+          <div class="draft-meta-strips">
+            <div class="draft-info-strip draft-info-strip-inline" style="margin-bottom: 0;">
+              <div class="draft-strip-title">
+                <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="var(--danger)" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/></svg>
+                <span>全局锁定</span>
+                <span id="fearless-locked-count" class="badge badge-red">0 位</span>
+              </div>
+              <div id="fearless-locked-strip" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;"></div>
             </div>
-            <div id="fearless-locked-strip" style="display: flex; gap: 6px; flex-wrap: wrap; align-items: center;"></div>
-          </div>
 
-          <!-- Series History Strip -->
-          <div class="draft-info-strip">
-            <div style="font-size: 12px; font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px;">
-              <span>系列赛各局选角历史条</span>
-              <span id="draft-series-history-meta" class="badge badge-blue">Game 1 进行中</span>
+            <div class="draft-info-strip draft-history-compact" style="margin-bottom: 0;">
+              <div class="draft-history-compact-head">
+                <span class="draft-strip-title">各局历史</span>
+                <span id="draft-series-history-meta" class="badge badge-blue">Game 1 进行中</span>
+              </div>
+              <div id="draft-series-history-strip" class="draft-series-history-row"></div>
             </div>
-            <div id="draft-series-history-strip" style="display: flex; gap: 10px; flex-wrap: wrap;"></div>
           </div>
 
           <!-- Main Draft Interactive Board -->
@@ -551,6 +675,7 @@
                 <strong id="recommend-mode-title" style="font-size: 14px;">启发式选角推荐引擎 (本地零 API)</strong>
                 <span id="recommend-target-roles" class="badge badge-blue">待定位置</span>
                 <span id="recommend-scarcity-badge" class="badge badge-gold">Top 3 候选与决策理由</span>
+                <span id="recommend-guard-badge" class="badge badge-green" style="display: none;">自锁保护</span>
               </div>
               <div class="recommend-profile-bar">
                 <label class="form-label" for="recommend-profile-select" style="white-space: nowrap;">战术偏好</label>

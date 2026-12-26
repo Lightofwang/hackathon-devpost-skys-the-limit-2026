@@ -870,6 +870,10 @@ class TestDraftLensAPI(unittest.TestCase):
             "recommend-profile-select",
             "fearless-pool-health",
             "scout-timeline-badge",
+            "scout-tab-matchup",
+            "matchup-ban-blueprint",
+            "matchup-roles-tbody",
+            "recommend-guard-badge",
         ):
             self.assertIn(element_id, resp_index.text)
 
@@ -888,6 +892,10 @@ class TestDraftLensAPI(unittest.TestCase):
             "undoLastDraftTurn",
             "renderDraftAnalysis",
             "renderScoreBreakdown",
+            "switchScoutMode",
+            "fetchMatchupScout",
+            "renderMatchupScout",
+            "launchDraftFromMatchup",
         ):
             self.assertIn(fn_name, resp_js.text)
 

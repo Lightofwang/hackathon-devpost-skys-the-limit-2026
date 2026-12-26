@@ -75,6 +75,34 @@ const api = {
   getMatches: (teamId = "", limit = 20) => request(`/matches?team_id=${teamId}&limit=${limit}`),
   getChampions: (role = "") => request(role ? `/champions?role=${encodeURIComponent(role)}` : "/champions"),
   getScoutReport: (teamId, matches = 5) => request(`/scout/${teamId}?matches=${matches}`),
+  getMatchupScoutReport: (teamId, opponentId, matches = 10) =>
+    request(`/scout/matchup?team_id=${encodeURIComponent(teamId)}&opponent_id=${encodeURIComponent(opponentId)}&matches=${matches}`),
+  downloadMatchupScoutReport: async (teamId, opponentId, matches = 10) => {
+    let response;
+    try {
+      response = await fetch(
+        `${API_BASE}/scout/matchup/export?team_id=${encodeURIComponent(teamId)}&opponent_id=${encodeURIComponent(opponentId)}&matches=${matches}`
+      );
+    } catch (err) {
+      showToast("下载对阵简报失败，请检查网络连接", "error");
+      throw err;
+    }
+    if (!response.ok) {
+      const data = await response.json().catch(() => ({}));
+      const message = data.detail || `请求失败 (HTTP ${response.status})`;
+      showToast(message, "error");
+      throw new Error(message);
+    }
+    const blob = await response.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `draftlens-matchup-${teamId}-vs-${opponentId}.json`;
+    document.body.appendChild(link);
+    link.click();
+    link.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  },
   downloadScoutReport: async (teamId, matches = 5) => {
     let response;
     try {

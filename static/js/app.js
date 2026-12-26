@@ -32,6 +32,8 @@ let state = {
   draftRoleFilter: "ALL",
   draftSearchQuery: "",
   activeTeamModal: null,
+  scoutMode: "single",
+  lastMatchupPair: null,
 };
 
 function escapeHTML(value) {
@@ -193,6 +195,8 @@ function populateTeamSelects() {
   const scoutSelect = document.getElementById("scout-team-select");
   const blueSelect = document.getElementById("draft-blue-team");
   const redSelect = document.getElementById("draft-red-team");
+  const matchupOur = document.getElementById("matchup-our-team");
+  const matchupOpp = document.getElementById("matchup-opp-team");
   if (!scoutSelect || !blueSelect || !redSelect) return;
 
   const options = state.teams
@@ -203,6 +207,11 @@ function populateTeamSelects() {
   blueSelect.innerHTML = options;
   redSelect.innerHTML = options;
   if (state.teams.length > 1) redSelect.selectedIndex = 1;
+  if (matchupOur && matchupOpp) {
+    matchupOur.innerHTML = options;
+    matchupOpp.innerHTML = options;
+    if (state.teams.length > 1) matchupOpp.selectedIndex = 1;
+  }
 }
 
 // -------------------------------------------------------------
@@ -450,7 +459,178 @@ function setupScoutView() {
     if (scoutSelect && !scoutSelect.value) {
       scoutSelect.value = state.teams[0].id;
     }
+    const matchupOur = document.getElementById("matchup-our-team");
+    const matchupOpp = document.getElementById("matchup-opp-team");
+    if (matchupOur && !matchupOur.value) matchupOur.value = state.teams[0].id;
+    if (matchupOpp && !matchupOpp.value && state.teams.length > 1) matchupOpp.value = state.teams[1].id;
   }
+  switchScoutMode(state.scoutMode || "single");
+}
+
+function switchScoutMode(mode) {
+  const target = mode === "matchup" ? "matchup" : "single";
+  state.scoutMode = target;
+  const singlePane = document.getElementById("scout-mode-single");
+  const matchupPane = document.getElementById("scout-mode-matchup");
+  const tabSingle = document.getElementById("scout-tab-single");
+  const tabMatchup = document.getElementById("scout-tab-matchup");
+  if (singlePane) singlePane.style.display = target === "single" ? "block" : "none";
+  if (matchupPane) matchupPane.style.display = target === "matchup" ? "block" : "none";
+  if (tabSingle) {
+    tabSingle.classList.toggle("active", target === "single");
+    tabSingle.setAttribute("aria-selected", target === "single" ? "true" : "false");
+  }
+  if (tabMatchup) {
+    tabMatchup.classList.toggle("active", target === "matchup");
+    tabMatchup.setAttribute("aria-selected", target === "matchup" ? "true" : "false");
+  }
+}
+
+async function fetchMatchupScout() {
+  const ourId = document.getElementById("matchup-our-team")?.value;
+  const oppId = document.getElementById("matchup-opp-team")?.value;
+  const matchesCount = parseInt(document.getElementById("matchup-matches-count")?.value, 10) || 10;
+  if (!ourId || !oppId) {
+    showToast("请选择我方与对手战队", "error");
+    return;
+  }
+  if (ourId === oppId) {
+    showToast("我方战队与对手不能相同", "error");
+    return;
+  }
+  try {
+    const report = await api.getMatchupScoutReport(ourId, oppId, matchesCount);
+    state.lastMatchupPair = { ourId, oppId };
+    renderMatchupScout(report);
+    showToast(`已生成 ${report.team_name} vs ${report.opponent_name} 赛前简报`, "success");
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+async function exportMatchupScout() {
+  const ourId = document.getElementById("matchup-our-team")?.value;
+  const oppId = document.getElementById("matchup-opp-team")?.value;
+  const matchesCount = parseInt(document.getElementById("matchup-matches-count")?.value, 10) || 10;
+  if (!ourId || !oppId || ourId === oppId) {
+    showToast("请先选择两支不同的战队", "error");
+    return;
+  }
+  try {
+    await api.downloadMatchupScoutReport(ourId, oppId, matchesCount);
+    showToast("赛前对阵简报 JSON 已下载", "success");
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+function launchDraftFromMatchup() {
+  const ourId = state.lastMatchupPair?.ourId || document.getElementById("matchup-our-team")?.value;
+  const oppId = state.lastMatchupPair?.oppId || document.getElementById("matchup-opp-team")?.value;
+  navigate("draft");
+  const blueSel = document.getElementById("draft-blue-team");
+  const redSel = document.getElementById("draft-red-team");
+  if (blueSel && ourId) blueSel.value = ourId;
+  if (redSel && oppId) redSel.value = oppId;
+}
+
+function renderMatchupScout(report) {
+  const empty = document.getElementById("matchup-empty-notice");
+  const panel = document.getElementById("matchup-result-panel");
+  if (empty) empty.style.display = "none";
+  if (panel) panel.style.display = "block";
+
+  const clash = report.style_clash || {};
+  const deltas = report.macro_deltas || {};
+  const h2h = report.head_to_head || {};
+
+  document.getElementById("matchup-timing-badge").innerText = clash.timing_window || "--";
+  document.getElementById("matchup-clash-headline").innerText = clash.headline || "--";
+  document.getElementById("matchup-win-conditions").innerHTML = (clash.win_conditions || [])
+    .map((line) => `<li>${escapeHTML(line)}</li>`)
+    .join("");
+
+  const h2hVal = document.getElementById("matchup-stat-h2h");
+  if (h2h.matches_count > 0) {
+    h2hVal.innerText = `${h2h.wins} : ${h2h.losses}`;
+  } else {
+    h2hVal.innerText = "0 场";
+  }
+  document.getElementById("matchup-stat-h2h-note").innerText = h2h.matches_count > 0
+    ? `直接交手胜率 ${Math.round((h2h.win_rate || 0) * 100)}% · 场均 ${h2h.avg_duration_minutes}m`
+    : "样例库暂无直接交手记录";
+
+  const gd = Number(deltas.gold_diff_at_15 || 0);
+  const gdEl = document.getElementById("matchup-stat-gd15");
+  gdEl.innerText = `${gd > 0 ? "+" : ""}${gd}`;
+  gdEl.style.color = gd >= 0 ? "var(--success-light)" : "var(--red-light)";
+  document.getElementById("matchup-stat-gd15-sub").innerText =
+    `我方 ${report.our_summary.gold_diff_at_15 > 0 ? "+" : ""}${report.our_summary.gold_diff_at_15} vs 对手 ${report.opponent_summary.gold_diff_at_15 > 0 ? "+" : ""}${report.opponent_summary.gold_diff_at_15}`;
+
+  const vd = Number(deltas.avg_vision_score || 0);
+  const vdEl = document.getElementById("matchup-stat-vision");
+  vdEl.innerText = `${vd > 0 ? "+" : ""}${vd.toFixed(1)}`;
+  vdEl.style.color = vd >= 0 ? "var(--success-light)" : "var(--red-light)";
+  document.getElementById("matchup-stat-vision-sub").innerText =
+    `我方 ${report.our_summary.avg_vision_score} vs 对手 ${report.opponent_summary.avg_vision_score}`;
+
+  const dr = Math.round((deltas.dragon_rate || 0) * 100);
+  const br = Math.round((deltas.baron_rate || 0) * 100);
+  const fb = Math.round((deltas.first_blood_rate || 0) * 100);
+  document.getElementById("matchup-stat-obj").innerText = `D ${dr >= 0 ? "+" : ""}${dr}% / B ${br >= 0 ? "+" : ""}${br}%`;
+  document.getElementById("matchup-stat-obj-sub").innerText = `一血率差值 ${fb >= 0 ? "+" : ""}${fb}%`;
+
+  const bpContainer = document.getElementById("matchup-ban-blueprint");
+  bpContainer.innerHTML = (report.target_ban_blueprint || [])
+    .map((item, idx) => `
+      <div class="recommend-card">
+        <div class="recommend-card-top">
+          <div style="display: flex; align-items: center; gap: 6px; flex-wrap: wrap;">
+            <span class="badge ${idx === 0 ? "badge-red" : "badge-gold"}">Ban ${idx + 1}</span>
+            <strong style="font-size: 15px;">${escapeHTML(item.champion_name)}</strong>
+            <span class="badge badge-muted">${escapeHTML(item.role)}</span>
+          </div>
+          <div class="recommend-score">${(item.threat_score * 100).toFixed(1)}</div>
+        </div>
+        <div style="display: flex; gap: 6px; flex-wrap: wrap;">
+          <span class="badge ${item.contested ? "badge-gold" : "badge-red"}">${item.contested ? "双方争抢" : "对手独有威胁"}</span>
+          <span class="badge badge-muted">${escapeHTML(item.player_name)}</span>
+        </div>
+        <ul class="recommend-reasons">
+          ${(item.reasons || []).map((r) => `<li>${escapeHTML(r)}</li>`).join("")}
+        </ul>
+      </div>
+    `)
+    .join("");
+
+  const rolesTbody = document.getElementById("matchup-roles-tbody");
+  rolesTbody.innerHTML = (report.role_matchups || [])
+    .map((row) => {
+      const kdaDiff = Number(row.kda_delta || 0);
+      const kdaColor = kdaDiff >= 0 ? "var(--success-light)" : "var(--red-light)";
+      const contestedHtml = row.contested_champions.length
+        ? row.contested_champions.map((c) => `<span class="pool-chip contested">${escapeHTML(c.champion_name)}</span>`).join("")
+        : `<span style="color: var(--text-dim); font-size: 12px;">无重叠</span>`;
+      const threatsHtml = row.opponent_threats
+        .map((c) => `<span class="pool-chip threat">${escapeHTML(c.champion_name)} ${Math.round(c.comfort * 100)}%</span>`)
+        .join("");
+      const edgesHtml = row.our_comfort_edges
+        .map((c) => `<span class="pool-chip edge">${escapeHTML(c.champion_name)} ${Math.round(c.comfort * 100)}%</span>`)
+        .join("");
+      return `
+        <tr>
+          <td><span class="badge badge-blue">${escapeHTML(row.role)}</span></td>
+          <td>
+            <strong>${escapeHTML(row.our_player)}</strong> vs ${escapeHTML(row.opponent_player)}
+            <span style="margin-left: 6px; color: ${kdaColor}; font-weight: 600;">${kdaDiff >= 0 ? "+" : ""}${kdaDiff.toFixed(2)}</span>
+          </td>
+          <td><div class="chip-wrap">${contestedHtml}</div></td>
+          <td><div class="chip-wrap">${threatsHtml}</div></td>
+          <td><div class="chip-wrap">${edgesHtml}</div></td>
+        </tr>
+      `;
+    })
+    .join("");
 }
 
 async function fetchScoutReport() {
@@ -610,9 +790,9 @@ function drawGoldDiffCurve(curveData) {
   ctx.fillStyle = "#5d6a7e";
   ctx.font = "11px sans-serif";
   ctx.textAlign = "right";
-  ctx.fillText("0", padding - 8, zeroY + 4);
+  ctx.fillText("0", padding - 12, zeroY + 4);
 
-  const maxDiff = Math.max(2000, ...curveData.map((d) => Math.abs(d.diff)));
+  const maxDiff = Math.max(800, Math.ceil(Math.max(...curveData.map((d) => Math.abs(d.diff))) / 200) * 200);
   const points = curveData.map((pt, idx) => ({
     x: padding + (idx / Math.max(1, curveData.length - 1)) * (width - 2 * padding),
     y: zeroY - (pt.diff / maxDiff) * (height / 2 - padding),
@@ -884,10 +1064,10 @@ function renderDraftSeriesHistoryStrip(draft) {
       const bluePicks = (game.blue_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       const redPicks = (game.red_picks || []).map((p) => p.champion_name).join(", ") || "待选";
       return `
-        <div style="flex: 1; min-width: 220px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 7px; padding: 8px 11px; font-size: 12px;">
-          <div style="display: flex; justify-content: space-between; align-items: center; margin-bottom: 4px;">
-            <strong>Game ${game.game_number}</strong>
-            <span class="badge ${badgeClass}">${winnerLabel}</span>
+        <div style="flex: 1; min-width: 150px; background: var(--bg-primary); border: 1px solid var(--border-color); border-radius: 6px; padding: 5px 9px; font-size: 11px;">
+          <div style="display: flex; justify-content: space-between; align-items: center; gap: 6px; margin-bottom: 2px;">
+            <strong>G${game.game_number}</strong>
+            <span class="badge ${badgeClass}" style="padding: 1px 6px; font-size: 10px;">${winnerLabel}</span>
           </div>
           <div style="color: var(--blue-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">蓝: ${escapeHTML(bluePicks)}</div>
           <div style="color: var(--red-light); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">红: ${escapeHTML(redPicks)}</div>
@@ -1135,6 +1315,7 @@ function renderRecommendations(recMeta = null) {
   const modeTitle = document.getElementById("recommend-mode-title");
   const targetRolesBadge = document.getElementById("recommend-target-roles");
   const scarcityBadge = document.getElementById("recommend-scarcity-badge");
+  const guardBadge = document.getElementById("recommend-guard-badge");
   if (!container) return;
 
   if (recMeta) {
@@ -1150,7 +1331,11 @@ function renderRecommendations(recMeta = null) {
     }
     if (scarcityBadge) {
       const alerts = recMeta.scarcity_alert_roles || [];
-      if (alerts.length) {
+      const pinches = recMeta.pinch_target_roles || [];
+      if (pinches.length) {
+        scarcityBadge.className = "badge badge-red";
+        scarcityBadge.innerText = `绝杀封锁位: ${pinches.join(", ")}`;
+      } else if (alerts.length) {
         scarcityBadge.className = "badge badge-red";
         scarcityBadge.innerText = `全局BP紧缺位: ${alerts.join(", ")}`;
       } else if (recMeta.excluded_fearless_count > 0) {
@@ -1159,6 +1344,14 @@ function renderRecommendations(recMeta = null) {
       } else {
         scarcityBadge.className = "badge badge-gold";
         scarcityBadge.innerText = "Top 3 候选与因素拆解";
+      }
+    }
+    if (guardBadge) {
+      if (recMeta.self_choke_guarded_count > 0) {
+        guardBadge.style.display = "inline-flex";
+        guardBadge.innerText = `自锁保护已跳过 ${recMeta.self_choke_guarded_count} 位`;
+      } else {
+        guardBadge.style.display = "none";
       }
     }
   }
@@ -1177,6 +1370,8 @@ function renderRecommendations(recMeta = null) {
           <span class="badge ${idx === 0 ? "badge-gold" : "badge-blue"}">Top ${idx + 1}</span>
           <strong style="font-size: 15px;">${escapeHTML(r.champion_name)}</strong>
           <span class="badge badge-muted">${escapeHTML(r.role)}</span>
+          ${r.scarcity_priority ? `<span class="badge badge-red">紧缺保底</span>` : ""}
+          ${r.pinch_target ? `<span class="badge badge-red">绝杀封锁</span>` : ""}
         </div>
         <div class="recommend-score">${(r.score * 100).toFixed(1)}</div>
       </div>
@@ -1265,25 +1460,25 @@ async function loadHistoryView(draftId = null) {
           </div>
         </div>
         ${drafts.length ? `
-          <div style="display: grid; gap: 10px;">
+          <div class="history-archive-scroll">
             ${drafts.map((draft) => {
               const id = escapeHTML(draft.id);
               const title = draft.series_name || `${draft.blue_team_name} vs ${draft.red_team_name}`;
               return `
                 <div class="history-row-card ${draft.id === selectedDraft?.id ? "selected" : ""}">
                   <button type="button" class="history-row-trigger" onclick="loadHistoryView('${id}')">
-                    <span>
+                    <span class="history-row-info">
                       <span class="history-row-title">${escapeHTML(title)}</span>
                       <span class="history-row-meta">
-                        ${escapeHTML(draft.blue_team_name)} vs ${escapeHTML(draft.red_team_name)} · ${escapeHTML(draft.series_type)} · ${draft.blue_score}:${draft.red_score} · Game ${draft.current_game}
+                        ${escapeHTML(draft.blue_team_name)} vs ${escapeHTML(draft.red_team_name)} · ${escapeHTML(draft.series_type)} · ${draft.blue_score}:${draft.red_score} · G${draft.current_game}
                       </span>
                     </span>
                     <span class="badge ${draft.status === "completed" ? "badge-gold" : "badge-blue"}">${draft.status === "completed" ? "已完结" : "进行中"}</span>
                   </button>
                   <div class="history-row-actions">
-                    ${draft.status === "in_progress" ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resumeDraftFromHistory('${id}')">恢复选角</button>` : ""}
+                    ${draft.status === "in_progress" ? `<button type="button" class="btn btn-secondary btn-sm" onclick="resumeDraftFromHistory('${id}')">恢复</button>` : ""}
                     <button type="button" class="btn btn-secondary btn-sm" onclick="renameSeries('${id}')">重命名</button>
-                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportSeries('${id}')">导出 JSON</button>
+                    <button type="button" class="btn btn-secondary btn-sm" onclick="exportSeries('${id}')">导出</button>
                     <button type="button" class="btn btn-secondary btn-sm btn-ghost-danger" onclick="deleteSeries('${id}')">删除</button>
                   </div>
                 </div>
@@ -1302,8 +1497,10 @@ async function loadHistoryView(draftId = null) {
     if (!detailContainer) return;
 
     const summary = hist.series_summary || {};
-    const remainingText = summary.remaining_by_role
-      ? Object.entries(summary.remaining_by_role).map(([r, cnt]) => `${r}:${cnt}`).join(" · ")
+    const remainingChips = summary.remaining_by_role
+      ? Object.entries(summary.remaining_by_role)
+          .map(([r, cnt]) => `<span class="role-rem-chip">${escapeHTML(r)} ${cnt}</span>`)
+          .join("")
       : "--";
 
     detailContainer.innerHTML = `
@@ -1336,7 +1533,7 @@ async function loadHistoryView(draftId = null) {
           </div>
           <div class="summary-mini-card">
             <div class="summary-mini-label">各位置剩余池</div>
-            <div style="font-size: 12px; color: var(--text-main); font-family: var(--font-mono); margin-top: 6px;">${escapeHTML(remainingText)}</div>
+            <div class="role-rem-chips">${remainingChips}</div>
           </div>
         </div>
 
