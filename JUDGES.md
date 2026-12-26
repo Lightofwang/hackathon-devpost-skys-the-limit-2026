@@ -19,9 +19,9 @@ Or execute via `run.json` (`health_url`: `/api/health`):
 - **Entrypoint & Auto-Seed**: [`main.py`](main.py) (`lifespan`, `/api/health`, `/api/grid/status`) and [`run.json`](run.json)
 - **Database & Seed Data**: [`app/db.py`](app/db.py), [`app/seed.py`](app/seed.py)
 - **Core Business Logic**:
-  - [`app/services/scout.py`](app/services/scout.py) — Macro scouting aggregation, 15m gold curve, comp preference (`_infer_comp_preference`), objective timeline with honest `objective_timeline_is_estimated` flag
+  - [`app/services/scout.py`](app/services/scout.py) — Single-team macro scouting aggregation, 15m gold curve, objective timeline with honest `objective_timeline_is_estimated` flag, and pre-match head-to-head briefing (`generate_matchup_scout`) with perspective-inverted H2H history, macro deltas, 5-role comfort/contested matrix, and Top 3 target ban blueprint
   - [`app/services/draft.py`](app/services/draft.py) — 20-turn draft state machine, global Fearless Draft lock enforcement, turn undo (`undo_last_action`), live board analysis (`get_draft_analysis`), and history `series_summary`
-  - [`app/services/recommend.py`](app/services/recommend.py) — Role-aware Pick recommender, opponent-denial Ban recommender (skipping Fearless-locked champs on both turns), tactical profiles (`balanced`/`synergy`/`counter`/`comfort`), and 4-factor `score_breakdown`
+  - [`app/services/recommend.py`](app/services/recommend.py) — Role-aware Pick recommender, opponent-denial Ban recommender (skipping Fearless-locked champs on both turns), Fearless self-choke ban guard, lethal role-pinch bans, scarce-role pick protection (`?scarcity_guard=`), tactical profiles (`balanced`/`synergy`/`counter`/`comfort`), and exact 4-factor `score_breakdown`
 - **HTTP Routers**: [`app/routers/teams.py`](app/routers/teams.py), [`app/routers/scout.py`](app/routers/scout.py), [`app/routers/draft.py`](app/routers/draft.py)
 - **Frontend SPA**: [`static/index.html`](static/index.html), [`static/js/api.js`](static/js/api.js), [`static/js/app.js`](static/js/app.js), [`static/css/style.css`](static/css/style.css)
 - **Spec Audit & Tests**: [`COVERAGE.md`](COVERAGE.md), [`tests/test_seed.py`](tests/test_seed.py), [`tests/test_api.py`](tests/test_api.py)
@@ -30,10 +30,10 @@ Or execute via `run.json` (`health_url`: `/api/health`):
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
-Expected: `Ran 32 tests` — `OK`.
+Expected: `Ran 35 tests` — `OK`.
 
 ### Verify Controlled Experiment
 ```bash
 python3 experiment.py
 ```
-Runs against an isolated temporary SQLite database (BO5, 280 games / 2,800 picks per strategy across 56 ordered pairs), compares `random_legal`, `global_wr_greedy`, `role_aware_wr_greedy`, `role_aware_comfort_greedy`, and `draftlens_heuristic` plus 4-profile ablation and 3 active-ban/active-pick BO5 head-to-head suites, benchmarks scouting/recommendation latencies, verifies 224/224 Fearless Draft duplicate rejections per strategy and `0.00%` wasted Fearless bans, and writes [`experiment_results.json`](experiment_results.json).
+Runs against an isolated temporary SQLite database (BO5, 280 games / 2,800 picks per strategy across 56 ordered pairs), compares `random_legal`, `global_wr_greedy`, `role_aware_wr_greedy`, `role_aware_comfort_greedy`, `role_aware_comfort_scarcity_greedy`, `draftlens_no_guard`, and `draftlens_heuristic` plus 4-profile ablation and 5 active-ban/active-pick BO5 head-to-head suites, benchmarks single-team and H2H matchup scouting latencies, verifies 224/224 Fearless Draft duplicate rejections per strategy and `0.00%` wasted / self-choke bans, and writes [`experiment_results.json`](experiment_results.json).
