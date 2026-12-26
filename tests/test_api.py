@@ -217,6 +217,75 @@ class TestDraftLensAPI(unittest.TestCase):
         resp_404 = self.client.get("/api/scout/t99999/export")
         self.assertEqual(resp_404.status_code, 404)
 
+    def test_matchup_scout_report_and_symmetry(self):
+        """Verify H2H scouting briefing, perspective inversion, role comfort matrix, and validation."""
+        # Same team rejected with 400
+        same = self.client.get("/api/scout/matchup?team_id=t01&opponent_id=t01")
+        self.assertEqual(same.status_code, 400)
+        # Unknown team returns 404
+        missing = self.client.get("/api/scout/matchup?team_id=t01&opponent_id=t99999")
+        self.assertEqual(missing.status_code, 404)
+
+        ab = self.client.get("/api/scout/matchup?team_id=t01&opponent_id=t02&matches=10")
+        ba = self.client.get("/api/scout/matchup?team_id=t02&opponent_id=t01&matches=10")
+        self.assertEqual(ab.status_code, 200)
+        self.assertEqual(ba.status_code, 200)
+        d_ab = ab.json()
+        d_ba = ba.json()
+
+        # Macro deltas must be exact anti-symmetric inverses when teams swap perspective
+        self.assertEqual(d_ab["macro_deltas"]["gold_diff_at_15"], -d_ba["macro_deltas"]["gold_diff_at_15"])
+        self.assertAlmostEqual(
+            d_ab["macro_deltas"]["avg_vision_score"] + d_ba["macro_deltas"]["avg_vision_score"], 0.0, places=1
+        )
+        self.assertAlmostEqual(
+            d_ab["macro_deltas"]["dragon_rate"] + d_ba["macro_deltas"]["dragon_rate"], 0.0, places=2
+        )
+
+        # Direct H2H record flips wins/losses cleanly
+        self.assertEqual(d_ab["head_to_head"]["matches_count"], d_ba["head_to_head"]["matches_count"])
+        self.assertEqual(d_ab["head_to_head"]["wins"], d_ba["head_to_head"]["losses"])
+        self.assertEqual(d_ab["head_to_head"]["losses"], d_ba["head_to_head"]["wins"])
+
+        # Role comfort matrix covers all 5 standard roles & Top 3 target ban blueprint
+        self.assertEqual([r["role"] for r in d_ab["role_matchups"]], ["TOP", "JUG", "MID", "ADC", "SUP"])
+        self.assertEqual(len(d_ab["target_ban_blueprint"]), 3)
+        self.assertGreaterEqual(d_ab["target_ban_blueprint"][0]["threat_score"], d_ab["target_ban_blueprint"][1]["threat_score"])
+        self.assertEqual(len(d_ab["style_clash"]["win_conditions"]), 3)
+
+        # Export endpoint
+        exp = self.client.get("/api/scout/matchup/export?team_id=t01&opponent_id=t02&matches=10")
+        self.assertEqual(exp.status_code, 200)
+        self.assertIn("attachment", exp.headers.get("content-disposition", ""))
+        self.assertEqual(exp.json()["team_id"], "t01")
+        self.assertEqual(exp.json()["opponent_id"], "t02")
+
+    def test_matchup_scout_zero_h2h_honest_note(self):
+        """When two teams have 0 direct meetings, report 0 cleanly without fabricating H2H stats."""
+        from app.db import get_connection
+        from app.services.scout import generate_matchup_scout
+
+        conn = get_connection()
+        try:
+            saved = conn.execute(
+                "SELECT * FROM matches WHERE (team_id='t07' AND opponent_id='t08') OR (team_id='t08' AND opponent_id='t07')"
+            ).fetchall()
+            with conn:
+                conn.execute(
+                    "DELETE FROM matches WHERE (team_id='t07' AND opponent_id='t08') OR (team_id='t08' AND opponent_id='t07')"
+                )
+            report = generate_matchup_scout("t07", "t08", matches_requested=5)
+            self.assertEqual(report["head_to_head"]["matches_count"], 0)
+            self.assertIsNone(report["head_to_head"]["win_rate"])
+            self.assertIn("暂无两队直接交手记录", report["head_to_head"]["note"])
+        finally:
+            with conn:
+                for row in saved:
+                    cols = row.keys()
+                    placeholders = ",".join("?" for _ in cols)
+                    conn.execute(f"INSERT INTO matches ({','.join(cols)}) VALUES ({placeholders})", tuple(row))
+            conn.close()
+
     def test_legacy_objectives_get_estimated_timeline(self):
         events = _estimate_objective_timeline({
             "team_id": "t01",

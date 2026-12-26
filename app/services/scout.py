@@ -7,6 +7,21 @@ from typing import Any, Dict, List, Optional
 from app.db import get_connection, row_to_dict
 
 
+STYLE_LABELS_ZH = {
+    "early-aggression": "前期进攻",
+    "late-macro": "运营后期",
+    "skirmish": "打架型",
+}
+STANDARD_ROLES = ("TOP", "JUG", "MID", "ADC", "SUP")
+ROLE_LABELS_ZH = {
+    "TOP": "上单",
+    "JUG": "打野",
+    "MID": "中单",
+    "ADC": "射手",
+    "SUP": "辅助",
+}
+
+
 def _estimate_objective_timeline(match: Dict[str, Any]) -> List[Dict[str, Any]]:
     objectives = match.get("objectives") or {}
     duration = max(2, int(match.get("duration_minutes") or 2))
@@ -253,3 +268,297 @@ def generate_scout_report(team_id: str, matches_requested: int = 5) -> Dict[str,
         return result
     finally:
         conn.close()
+
+
+def _build_style_clash(
+    our_team: Dict[str, Any],
+    opp_team: Dict[str, Any],
+    our_report: Dict[str, Any],
+    opp_report: Dict[str, Any],
+    deltas: Dict[str, float],
+) -> Dict[str, Any]:
+    our_style = our_team["style"]
+    opp_style = opp_team["style"]
+    our_zh = STYLE_LABELS_ZH.get(our_style, our_style)
+    opp_zh = STYLE_LABELS_ZH.get(opp_style, opp_style)
+
+    if our_style == "early-aggression" and opp_style == "late-macro":
+        headline = f"{our_zh} vs {opp_zh}：前 20 分钟控图提速，防止拖入大龙后期"
+        timing_window = "5–20 分钟先锋与小龙听牌窗口"
+    elif our_style == "late-macro" and opp_style == "early-aggression":
+        headline = f"{our_zh} vs {opp_zh}：稳住对线期视野，25 分钟后接管团战"
+        timing_window = "25 分钟后视野布控与男爵阵地战"
+    elif opp_style == "skirmish":
+        headline = f"{our_zh} vs {opp_zh}：防范高频小规模接团，压缩对手滚雪球空间"
+        timing_window = "8–18 分钟河道与先锋碰撞期"
+    else:
+        headline = f"{our_zh} vs {opp_zh}：围绕资源交换与线权协同决定节奏"
+        timing_window = "10–25 分钟小龙刷新与中塔争夺"
+
+    conditions: List[str] = []
+    gd15 = int(deltas["gold_diff_at_15"])
+    if gd15 >= 200:
+        conditions.append(f"前 15 分钟经济领先优势 {gd15:+d}，建议围绕下半区强打线权压制")
+    elif gd15 <= -200:
+        conditions.append(f"前 15 分钟经济预期落后 {gd15:+d}，前期需避战止损并保核发育")
+    else:
+        conditions.append(f"双方前 15 分钟经济接近（{gd15:+d}），BP 应优先锁定稳定对线与协同")
+
+    vis_delta = deltas["avg_vision_score"]
+    if vis_delta < -2.0:
+        conditions.append(f"对手视野分高出 {abs(vis_delta):.1f}，需提前排眼并避免盲探河道草丛")
+    elif vis_delta > 2.0:
+        conditions.append(f"我方视野分领先 {vis_delta:+.1f}，可利用视野差逼迫男爵与边路抓单")
+    else:
+        conditions.append(f"双方视野控制接近（差值 {vis_delta:+.1f}），重点抢占小龙前 60 秒河道视野")
+
+    dr_delta = deltas["dragon_rate"]
+    br_delta = deltas["baron_rate"]
+    if opp_report["objective_rates"]["baron"] >= 0.55 and br_delta < 0:
+        conditions.append(f"对手男爵控制率达 {int(opp_report['objective_rates']['baron']*100)}%，20 分钟后需保留大龙区惩戒与开团权")
+    elif dr_delta >= 0.10:
+        conditions.append(f"我方小龙控制率领先 {int(dr_delta*100)}%，可依托龙魂节奏迫使对手接团")
+    elif dr_delta <= -0.10:
+        conditions.append(f"对手小龙控制率高出 {int(abs(dr_delta)*100)}%，必要时用先锋与边路塔皮置换前两条小龙")
+    else:
+        conditions.append(f"对手一血率 {int(opp_report['first_blood_rate']*100)}%，一级站位与打野首轮刷野需做针对布防")
+
+    return {
+        "our_style": our_style,
+        "our_style_label": our_zh,
+        "opponent_style": opp_style,
+        "opponent_style_label": opp_zh,
+        "headline": headline,
+        "timing_window": timing_window,
+        "win_conditions": conditions,
+    }
+
+
+def generate_matchup_scout(team_id: str, opponent_id: str, matches_requested: int = 10) -> Optional[Dict[str, Any]]:
+    """Build a pre-match head-to-head scouting briefing comparing our team vs an opponent."""
+    if team_id == opponent_id:
+        raise ValueError("team_id and opponent_id must be different")
+
+    our_report = generate_scout_report(team_id, matches_requested=matches_requested)
+    opp_report = generate_scout_report(opponent_id, matches_requested=matches_requested)
+    if our_report is None or opp_report is None:
+        return None
+
+    conn = get_connection()
+    try:
+        cur = conn.cursor()
+        cur.execute("SELECT * FROM teams WHERE id IN (?, ?)", (team_id, opponent_id))
+        teams_map = {r["id"]: row_to_dict(r) for r in cur.fetchall()}
+        our_team = teams_map[team_id]
+        opp_team = teams_map[opponent_id]
+
+        # Direct H2H match history across the full matches table
+        cur.execute(
+            """
+            SELECT * FROM matches
+            WHERE (team_id = ? AND opponent_id = ?)
+               OR (team_id = ? AND opponent_id = ?)
+            ORDER BY played_at DESC, id DESC
+            """,
+            (team_id, opponent_id, opponent_id, team_id),
+        )
+        h2h_rows = [row_to_dict(r) for r in cur.fetchall()]
+
+        # Load players & champions for role-by-role comfort matrix
+        cur.execute("SELECT * FROM players WHERE team_id IN (?, ?)", (team_id, opponent_id))
+        player_rows = [row_to_dict(r) for r in cur.fetchall()]
+
+        cur.execute("SELECT id, name, role, win_rate, pick_rate, ban_rate FROM champions")
+        champ_map = {r["id"]: dict(r) for r in cur.fetchall()}
+    finally:
+        conn.close()
+
+    # Compute H2H perspective strictly from `team_id`
+    h2h_wins = 0
+    h2h_losses = 0
+    h2h_durations: List[float] = []
+    h2h_gd15: List[int] = []
+    recent_meetings: List[Dict[str, Any]] = []
+
+    for m in h2h_rows:
+        is_home = m["team_id"] == team_id
+        team_won = (m["result"] == "win") if is_home else (m["result"] == "loss")
+        if team_won:
+            h2h_wins += 1
+        else:
+            h2h_losses += 1
+        h2h_durations.append(float(m.get("duration_minutes", 30.0)))
+
+        gd15 = None
+        for pt in m.get("gold_diff_curve") or []:
+            if pt.get("minute") == 15:
+                gd15 = int(pt.get("diff", 0)) if is_home else -int(pt.get("diff", 0))
+                h2h_gd15.append(gd15)
+                break
+
+        if len(recent_meetings) < 5:
+            objs = m.get("objectives") or {}
+            timeline = objs.get("timeline") or []
+            if is_home:
+                own_dr = objs.get("dragons", 0)
+                own_br = objs.get("barons", 0)
+                own_hr = objs.get("heralds", 0)
+            elif timeline:
+                own_dr = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "dragon")
+                own_br = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "baron")
+                own_hr = sum(1 for ev in timeline if ev.get("team_id") == team_id and ev.get("objective") == "herald")
+            else:
+                own_dr = max(0, 4 - objs.get("dragons", 0)) if team_won else min(1, objs.get("dragons", 0))
+                own_br = 1 if team_won and objs.get("barons", 0) == 0 else 0
+                own_hr = 1 if team_won and objs.get("heralds", 0) == 0 else 0
+
+            recent_meetings.append({
+                "match_id": m["id"],
+                "played_at": m["played_at"],
+                "result": "win" if team_won else "loss",
+                "duration_minutes": m["duration_minutes"],
+                "gold_diff_at_15": gd15,
+                "objectives": {"dragons": own_dr, "heralds": own_hr, "barons": own_br},
+            })
+
+    h2h_count = len(h2h_rows)
+    head_to_head = {
+        "matches_count": h2h_count,
+        "wins": h2h_wins,
+        "losses": h2h_losses,
+        "win_rate": round(h2h_wins / h2h_count, 2) if h2h_count else None,
+        "avg_duration_minutes": round(sum(h2h_durations) / h2h_count, 1) if h2h_count else None,
+        "avg_gold_diff_at_15": int(sum(h2h_gd15) / len(h2h_gd15)) if h2h_gd15 else None,
+        "recent_meetings": recent_meetings,
+        "note": (
+            f"已命中 {h2h_count} 场历史直接交手记录（视角：{our_team['name']}）。"
+            if h2h_count
+            else "当前样例库暂无两队直接交手记录；宏观差值与 Ban 位蓝图基于各自近期对局及选手英雄池。"
+        ),
+    }
+
+    macro_deltas = {
+        "gold_diff_at_15": int(our_report["gold_diff_at_15"] - opp_report["gold_diff_at_15"]),
+        "avg_vision_score": round(our_report["avg_vision_score"] - opp_report["avg_vision_score"], 1),
+        "first_blood_rate": round(our_report["first_blood_rate"] - opp_report["first_blood_rate"], 2),
+        "dragon_rate": round(our_report["objective_rates"]["dragon"] - opp_report["objective_rates"]["dragon"], 2),
+        "herald_rate": round(our_report["objective_rates"]["herald"] - opp_report["objective_rates"]["herald"], 2),
+        "baron_rate": round(our_report["objective_rates"]["baron"] - opp_report["objective_rates"]["baron"], 2),
+    }
+
+    style_clash = _build_style_clash(our_team, opp_team, our_report, opp_report, macro_deltas)
+
+    # Build role-by-role comfort matrix & pre-series target ban blueprint
+    our_by_role = {p["role"]: p for p in player_rows if p["team_id"] == team_id}
+    opp_by_role = {p["role"]: p for p in player_rows if p["team_id"] == opponent_id}
+
+    role_matchups: List[Dict[str, Any]] = []
+    ban_candidates: List[Dict[str, Any]] = []
+
+    for role in STANDARD_ROLES:
+        our_p = our_by_role.get(role)
+        opp_p = opp_by_role.get(role)
+        our_pool = {e["champion_id"]: float(e.get("comfort", 0.6)) for e in ((our_p or {}).get("champion_pool") or []) if e.get("champion_id")}
+        opp_pool = {e["champion_id"]: float(e.get("comfort", 0.6)) for e in ((opp_p or {}).get("champion_pool") or []) if e.get("champion_id")}
+
+        contested_ids = sorted(set(our_pool) & set(opp_pool), key=lambda cid: -(opp_pool[cid] + our_pool[cid]))
+        opp_excl_ids = sorted(set(opp_pool) - set(our_pool), key=lambda cid: -(opp_pool[cid] * champ_map.get(cid, {}).get("win_rate", 0.5)))
+        our_excl_ids = sorted(set(our_pool) - set(opp_pool), key=lambda cid: -(our_pool[cid] * champ_map.get(cid, {}).get("win_rate", 0.5)))
+
+        def _entry(cid: str, pool: Dict[str, float]) -> Dict[str, Any]:
+            ch = champ_map.get(cid, {"name": cid, "win_rate": 0.5, "role": role})
+            return {
+                "champion_id": cid,
+                "champion_name": ch["name"],
+                "role": ch["role"],
+                "comfort": pool[cid],
+                "win_rate": ch["win_rate"],
+            }
+
+        contested = [
+            {
+                "champion_id": cid,
+                "champion_name": champ_map.get(cid, {}).get("name", cid),
+                "role": role,
+                "our_comfort": our_pool[cid],
+                "opponent_comfort": opp_pool[cid],
+                "win_rate": champ_map.get(cid, {}).get("win_rate", 0.5),
+            }
+            for cid in contested_ids
+        ]
+
+        our_kda = float((our_p or {}).get("kda", 0.0))
+        opp_kda = float((opp_p or {}).get("kda", 0.0))
+        role_matchups.append({
+            "role": role,
+            "role_label": ROLE_LABELS_ZH[role],
+            "our_player": (our_p or {}).get("name", "--"),
+            "opponent_player": (opp_p or {}).get("name", "--"),
+            "our_kda": our_kda,
+            "opponent_kda": opp_kda,
+            "kda_delta": round(our_kda - opp_kda, 2),
+            "our_pool_size": len(our_pool),
+            "opponent_pool_size": len(opp_pool),
+            "contested_champions": contested,
+            "opponent_threats": [_entry(cid, opp_pool) for cid in opp_excl_ids[:3]],
+            "our_comfort_edges": [_entry(cid, our_pool) for cid in our_excl_ids[:3]],
+        })
+
+        for cid, opp_c in opp_pool.items():
+            ch = champ_map.get(cid, {"name": cid, "win_rate": 0.5, "pick_rate": 0.2, "ban_rate": 0.1})
+            is_contested = cid in our_pool
+            # Favor denying high-comfort exclusive opponent signatures (slight edge over contested picks we could take)
+            exclusivity = 0.06 if not is_contested else 0.02
+            threat_score = round(0.55 * opp_c + 0.30 * ch["win_rate"] + 0.15 * min(1.0, ch.get("pick_rate", 0.2) * 2.0) + exclusivity, 4)
+            reasons = [f"封锁对手{(opp_p or {}).get('name', role)}招牌绝活 (熟练度 {int(round(opp_c*100))}%)"]
+            if is_contested:
+                reasons.append(f"双方均擅长（我方熟练度 {int(round(our_pool[cid]*100))}%），亦可抢先 Pick")
+            else:
+                reasons.append("对手独有熟练英雄，放给对手缺乏镜像回应")
+            reasons.append(f"版本基准胜率 {int(round(ch['win_rate']*100))}%")
+            ban_candidates.append({
+                "champion_id": cid,
+                "champion_name": ch["name"],
+                "role": role,
+                "player_name": (opp_p or {}).get("name", role),
+                "opponent_comfort": opp_c,
+                "contested": is_contested,
+                "threat_score": threat_score,
+                "reasons": reasons,
+            })
+
+    ban_candidates.sort(key=lambda item: (-item["threat_score"], item["champion_id"]))
+    target_ban_blueprint = ban_candidates[:3]
+
+    return {
+        "team_id": team_id,
+        "team_name": our_team["name"],
+        "opponent_id": opponent_id,
+        "opponent_name": opp_team["name"],
+        "matches_requested": matches_requested,
+        "our_summary": {
+            "style": our_team["style"],
+            "matches_analyzed": our_report["matches_analyzed"],
+            "win_rate": our_team["win_rate"],
+            "gold_diff_at_15": our_report["gold_diff_at_15"],
+            "avg_vision_score": our_report["avg_vision_score"],
+            "first_blood_rate": our_report["first_blood_rate"],
+            "objective_rates": our_report["objective_rates"],
+            "comp_preference": our_report["comp_preference"],
+        },
+        "opponent_summary": {
+            "style": opp_team["style"],
+            "matches_analyzed": opp_report["matches_analyzed"],
+            "win_rate": opp_team["win_rate"],
+            "gold_diff_at_15": opp_report["gold_diff_at_15"],
+            "avg_vision_score": opp_report["avg_vision_score"],
+            "first_blood_rate": opp_report["first_blood_rate"],
+            "objective_rates": opp_report["objective_rates"],
+            "comp_preference": opp_report["comp_preference"],
+        },
+        "macro_deltas": macro_deltas,
+        "head_to_head": head_to_head,
+        "style_clash": style_clash,
+        "role_matchups": role_matchups,
+        "target_ban_blueprint": target_ban_blueprint,
+    }
