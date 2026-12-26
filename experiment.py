@@ -1,19 +1,22 @@
-"""Controlled Experiment: Static, Role-Aware, and Comfort-Aware Baselines vs DraftLens in BO5 Fearless Draft.
+"""Controlled Experiment: Static, Role-Aware, Comfort-Aware & Scarcity-Aware Baselines vs DraftLens in BO5 Fearless Draft.
 
-Compares five drafting strategies on identical inputs (all 56 ordered team-side pairs
+Compares six drafting strategies on identical inputs (all 56 ordered team-side pairs
 from the 8 seeded teams, 5 games per BO5 series = 280 games = 2,800 pick turns per strategy):
   1. random_legal: Uniform random legal pick (respecting bans & Fearless locks)
   2. global_wr_greedy: Static global champion win-rate greedy baseline (unconstrained tier-list)
   3. role_aware_wr_greedy: Role-balanced global win-rate greedy baseline (fills open roles first)
-  4. role_aware_comfort_greedy: Role-balanced + player comfort-pool greedy baseline (stronger baseline)
-  5. draftlens_heuristic: Actual DraftLens engine via app.services.recommend.get_recommendations (balanced)
+  4. role_aware_comfort_greedy: Role-balanced + player comfort-pool greedy baseline
+  5. role_aware_comfort_scarcity_greedy: Role + comfort + scarce-role (`remaining == 1`) priority & self-choke ban guard (strongest baseline)
+  6. draftlens_heuristic: Actual DraftLens engine via app.services.recommend.get_recommendations (balanced, scarcity_guard=True)
 
 Also runs:
-  - Profile ablation across DraftLens tactical profiles (balanced, synergy, counter, comfort) on the
-    exact same 280 BO5 games.
-  - Side-balanced active-ban + active-pick BO5 head-to-head (280 games each) comparing
-    `draftlens_heuristic` against both `role_aware_wr_greedy` and `role_aware_comfort_greedy`,
-    including `wasted_fearless_ban_rate` (bans spent on already Fearless-locked champions).
+  - Scarcity-guard ablation (`scarcity_guard=False` vs `scarcity_guard=True`) and 4-profile ablation
+    (balanced, synergy, counter, comfort) on the exact same 280 BO5 games.
+  - Side-balanced active-ban + active-pick BO5 head-to-head (280 games each) comparing DraftLens against
+    `role_aware_wr_greedy`, `role_aware_comfort_greedy` (unguarded vs guarded ablation), and the strongest
+    `role_aware_comfort_scarcity_greedy` baseline — measuring `wasted_fearless_ban_rate`,
+    `self_choke_ban_rate`, `lethal_pinch_ban_count`, and `game5_valid_comp_rate`.
+  - Single-team scouting (80 samples) and head-to-head matchup prep briefing (56 ordered pairs) latencies.
 
 All runs use an isolated temporary SQLite database seeded identically via app.seed.seed_database(),
 leaving the repository database untouched.
@@ -168,14 +171,54 @@ def pick_role_aware_comfort_greedy(
     side_picks: List[Dict[str, Any]],
     champ_map: Dict[str, Dict[str, Any]],
     team_pool: Dict[str, float],
+    scarcity_aware: bool = False,
 ) -> str:
     filled_roles = {p["role"] for p in side_picks if p.get("role")}
     open_roles = {r for r in STANDARD_ROLES if r not in filled_roles}
     legal = [cid for cid in all_champ_ids if cid not in used and cid not in series_locked]
     open_legal = [cid for cid in legal if champ_map[cid]["role"] in open_roles]
     pool_cands = open_legal if open_legal else legal
+    if scarcity_aware and open_legal:
+        role_rem = {r: 0 for r in STANDARD_ROLES}
+        for cid in legal:
+            role_rem[champ_map[cid]["role"]] += 1
+        critical = [cid for cid in open_legal if role_rem[champ_map[cid]["role"]] == 1]
+        if critical:
+            pool_cands = critical
     pool_cands.sort(key=lambda cid: (-team_pool.get(cid, 0.0), -champ_map[cid]["win_rate"], cid))
     return pool_cands[0]
+
+
+def ban_comfort_scarcity_greedy(
+    all_champ_ids: List[str],
+    used: set[str],
+    series_locked: set[str],
+    allied_picks: List[Dict[str, Any]],
+    enemy_picks: List[Dict[str, Any]],
+    champ_map: Dict[str, Dict[str, Any]],
+    enemy_pool: Dict[str, float],
+) -> str:
+    """Stronger baseline ban: excludes Fearless-locked champs and guards allied open scarce roles."""
+    allied_open = {r for r in STANDARD_ROLES if r not in {p["role"] for p in allied_picks if p.get("role")}}
+    enemy_open = {r for r in STANDARD_ROLES if r not in {p["role"] for p in enemy_picks if p.get("role")}}
+    legal = [cid for cid in all_champ_ids if cid not in used and cid not in series_locked]
+    if not legal:
+        legal = [cid for cid in all_champ_ids if cid not in used]
+    rem = {r: sum(1 for cid in legal if champ_map[cid]["role"] == r) for r in STANDARD_ROLES}
+
+    def _self_choke(cid: str) -> bool:
+        r = champ_map[cid]["role"]
+        if r not in allied_open:
+            return False
+        needed = 1 + (1 if r in enemy_open else 0)
+        return (rem[r] - 1) < needed
+
+    open_enemy_cands = [cid for cid in legal if champ_map[cid]["role"] in enemy_open] or legal
+    safe_cands = [cid for cid in open_enemy_cands if not _self_choke(cid)]
+    if not safe_cands:
+        safe_cands = [cid for cid in legal if not _self_choke(cid)] or open_enemy_cands
+    safe_cands.sort(key=lambda cid: (-enemy_pool.get(cid, 0.0), -champ_map[cid]["win_rate"], cid))
+    return safe_cands[0]
 
 
 def run_strategy(
@@ -185,6 +228,8 @@ def run_strategy(
     matchup_map: Dict[Tuple[str, str], Tuple[float, float, float]],
     team_comforts: Dict[str, Dict[str, float]],
     profile: Optional[str] = None,
+    scarcity_guard: bool = True,
+    label_override: Optional[str] = None,
 ) -> Dict[str, Any]:
     from app.services.draft import DRAFT_TURNS, advance_next_game, create_draft_session, execute_action
     from app.services.recommend import get_recommendations
@@ -251,10 +296,16 @@ def run_strategy(
                     side_picks = curr_game["blue_picks"] if turn["side"] == "blue" else curr_game["red_picks"]
                     side_team = blue_id if turn["side"] == "blue" else red_id
                     chosen_cid = pick_role_aware_comfort_greedy(
-                        all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(side_team, {})
+                        all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(side_team, {}), scarcity_aware=False
+                    )
+                elif strategy == "role_aware_comfort_scarcity_greedy":
+                    side_picks = curr_game["blue_picks"] if turn["side"] == "blue" else curr_game["red_picks"]
+                    side_team = blue_id if turn["side"] == "blue" else red_id
+                    chosen_cid = pick_role_aware_comfort_greedy(
+                        all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(side_team, {}), scarcity_aware=True
                     )
                 elif strategy == "draftlens_heuristic":
-                    rec = get_recommendations(draft_id, profile=profile)
+                    rec = get_recommendations(draft_id, profile=profile, scarcity_guard=scarcity_guard)
                     rec_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
                     chosen_cid = rec["recommendations"][0]["champion_id"]
                 else:
@@ -277,18 +328,21 @@ def run_strategy(
     n_comps = n_games * 2
     early = [m for gnum, m in comp_metrics if gnum <= 3]
     late = [m for gnum, m in comp_metrics if gnum >= 4]
+    game5 = [m for gnum, m in comp_metrics if gnum == 5]
     rec_sorted = sorted(rec_latencies_ms)
     pick_sorted = sorted(pick_latencies_ms)
     valid_comp_rate = round(sum(m["valid_comps"] for _, m in comp_metrics) / n_comps, 4)
 
     return {
-        "strategy": strategy if not profile else f"draftlens_{profile}",
+        "strategy": label_override or (strategy if not profile else f"draftlens_{profile}"),
+        "scarcity_guard": scarcity_guard if strategy == "draftlens_heuristic" else (strategy == "role_aware_comfort_scarcity_greedy"),
         "series_count": len(team_pairs),
         "games_count": n_games,
         "total_picks": total_picks,
         "valid_comp_rate": valid_comp_rate,
         "early_g1_g3_valid_comp_rate": round(sum(m["valid_comps"] for m in early) / (len(early) * 2), 4),
         "late_g4_g5_valid_comp_rate": round(sum(m["valid_comps"] for m in late) / (len(late) * 2), 4),
+        "game5_valid_comp_rate": round(sum(m["valid_comps"] for m in game5) / (len(game5) * 2), 4),
         "role_collision_comp_rate": round(1.0 - valid_comp_rate, 4),
         "mean_distinct_roles_per_5": round(statistics.mean(m["distinct_roles_mean"] for _, m in comp_metrics), 2),
         "mean_ally_synergy": round(statistics.mean(m["ally_synergy"] for _, m in comp_metrics), 4),
@@ -313,6 +367,7 @@ def run_head_to_head(
     team_comforts: Dict[str, Dict[str, float]],
     opponent_baseline: str = "role_aware_wr_greedy",
     dl_profile: str = "balanced",
+    scarcity_guard: bool = True,
 ) -> Dict[str, Any]:
     """Side-balanced active-ban + active-pick BO5 head-to-head."""
     from app.services.draft import DRAFT_TURNS, advance_next_game, create_draft_session, execute_action
@@ -329,10 +384,17 @@ def run_head_to_head(
     base_comfort_hits = 0
     dl_valid_comps = 0
     base_valid_comps = 0
+    dl_g5_valid = 0
+    base_g5_valid = 0
+    g5_games = 0
     dl_ban_comfort_denials = 0
     base_ban_comfort_denials = 0
     dl_wasted_fearless_bans = 0
     base_wasted_fearless_bans = 0
+    dl_self_choke_bans = 0
+    base_self_choke_bans = 0
+    dl_lethal_pinch_bans = 0
+    base_lethal_pinch_bans = 0
     ban_rec_latencies_ms: List[float] = []
     side_picks_total = 0
     side_bans_total = 0
@@ -343,7 +405,7 @@ def run_head_to_head(
         draft = create_draft_session(blue_id, red_id, series_type="BO5", series_name=f"h2h_{opponent_baseline}_{pair_idx}")
         draft_id = draft["id"]
 
-        for forced_winner in BO5_OUTCOMES:
+        for game_idx, forced_winner in enumerate(BO5_OUTCOMES):
             prior_locked = set(draft.get("series_picked_champions", []))
             for turn in DRAFT_TURNS:
                 curr_game = draft["games"][-1]
@@ -360,34 +422,63 @@ def run_head_to_head(
                 is_dl_turn = (turn["side"] == dl_side)
 
                 if turn["action"] == "ban":
+                    allied_p = curr_game["blue_picks"] if turn["side"] == "blue" else curr_game["red_picks"]
+                    enemy_p = curr_game["red_picks"] if turn["side"] == "blue" else curr_game["blue_picks"]
+                    allied_open = {r for r in STANDARD_ROLES if r not in {p["role"] for p in allied_p if p.get("role")}}
+                    enemy_open = {r for r in STANDARD_ROLES if r not in {p["role"] for p in enemy_p if p.get("role")}}
+                    rem = {
+                        r: sum(1 for cid in all_champ_ids if champ_map[cid]["role"] == r and cid not in used and cid not in series_locked)
+                        for r in STANDARD_ROLES
+                    }
                     if is_dl_turn:
                         tb0 = time.perf_counter()
-                        chosen_cid = get_recommendations(draft_id, profile=dl_profile)["recommendations"][0]["champion_id"]
+                        chosen_cid = get_recommendations(draft_id, profile=dl_profile, scarcity_guard=scarcity_guard)["recommendations"][0]["champion_id"]
                         ban_rec_latencies_ms.append((time.perf_counter() - tb0) * 1000.0)
                         if chosen_cid in prior_locked:
                             dl_wasted_fearless_bans += 1
+                        else:
+                            cr = champ_map[chosen_cid]["role"]
+                            needed = (1 if cr in allied_open else 0) + (1 if cr in enemy_open else 0)
+                            if cr in allied_open and (rem[cr] - 1) < needed:
+                                dl_self_choke_bans += 1
+                            if cr not in allied_open and cr in enemy_open and rem[cr] == 1:
+                                dl_lethal_pinch_bans += 1
                     else:
-                        opp_picks = curr_game["blue_picks"] if turn["side"] == "red" else curr_game["red_picks"]
-                        if opponent_baseline == "role_aware_comfort_greedy":
-                            dl_team_id = blue_id if dl_side == "blue" else red_id
+                        dl_team_id = blue_id if dl_side == "blue" else red_id
+                        if opponent_baseline == "role_aware_comfort_scarcity_greedy":
+                            chosen_cid = ban_comfort_scarcity_greedy(
+                                all_champ_ids, used, series_locked, allied_p, enemy_p, champ_map, team_comforts.get(dl_team_id, {})
+                            )
+                        elif opponent_baseline == "role_aware_comfort_greedy":
                             chosen_cid = pick_role_aware_comfort_greedy(
-                                all_champ_ids, used, set(), opp_picks, champ_map, team_comforts.get(dl_team_id, {})
+                                all_champ_ids, used, set(), enemy_p, champ_map, team_comforts.get(dl_team_id, {}), scarcity_aware=False
                             )
                         else:
-                            chosen_cid = pick_role_aware_wr_greedy(wr_sorted_cids, used, set(), opp_picks, champ_map)
+                            chosen_cid = pick_role_aware_wr_greedy(wr_sorted_cids, used, set(), enemy_p, champ_map)
                         if chosen_cid in prior_locked:
                             base_wasted_fearless_bans += 1
+                        else:
+                            cr = champ_map[chosen_cid]["role"]
+                            needed = (1 if cr in allied_open else 0) + (1 if cr in enemy_open else 0)
+                            if cr in allied_open and (rem[cr] - 1) < needed:
+                                base_self_choke_bans += 1
+                            if cr not in allied_open and cr in enemy_open and rem[cr] == 1:
+                                base_lethal_pinch_bans += 1
                     draft = execute_action(draft_id, turn["side"], "ban", chosen_cid)
                     continue
 
                 if is_dl_turn:
-                    chosen_cid = get_recommendations(draft_id, profile=dl_profile)["recommendations"][0]["champion_id"]
+                    chosen_cid = get_recommendations(draft_id, profile=dl_profile, scarcity_guard=scarcity_guard)["recommendations"][0]["champion_id"]
                 else:
                     side_picks = curr_game["blue_picks"] if turn["side"] == "blue" else curr_game["red_picks"]
                     base_team_id = red_id if dl_side == "blue" else blue_id
-                    if opponent_baseline == "role_aware_comfort_greedy":
+                    if opponent_baseline == "role_aware_comfort_scarcity_greedy":
                         chosen_cid = pick_role_aware_comfort_greedy(
-                            all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(base_team_id, {})
+                            all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(base_team_id, {}), scarcity_aware=True
+                        )
+                    elif opponent_baseline == "role_aware_comfort_greedy":
+                        chosen_cid = pick_role_aware_comfort_greedy(
+                            all_champ_ids, used, series_locked, side_picks, champ_map, team_comforts.get(base_team_id, {}), scarcity_aware=False
                         )
                     else:
                         chosen_cid = pick_role_aware_wr_greedy(wr_sorted_cids, used, series_locked, side_picks, champ_map)
@@ -423,10 +514,18 @@ def run_head_to_head(
             dl_ban_comfort_denials += sum(1 for cid in dl_bans if cid in base_pool)
             base_ban_comfort_denials += sum(1 for cid in base_bans if cid in dl_pool)
 
-            if len({champ_map[cid]["role"] for cid in dl_picks}) == 5:
+            dl_ok = len({champ_map[cid]["role"] for cid in dl_picks}) == 5
+            base_ok = len({champ_map[cid]["role"] for cid in base_picks}) == 5
+            if dl_ok:
                 dl_valid_comps += 1
-            if len({champ_map[cid]["role"] for cid in base_picks}) == 5:
+            if base_ok:
                 base_valid_comps += 1
+            if game_idx == 4:
+                g5_games += 1
+                if dl_ok:
+                    dl_g5_valid += 1
+                if base_ok:
+                    base_g5_valid += 1
 
             side_picks_total += 5
             side_bans_total += 5
@@ -438,6 +537,7 @@ def run_head_to_head(
     return {
         "opponent_baseline": opponent_baseline,
         "draftlens_profile": dl_profile,
+        "scarcity_guard": scarcity_guard,
         "games_count": games_played,
         "picks_per_side": side_picks_total,
         "bans_per_side": side_bans_total,
@@ -451,15 +551,21 @@ def run_head_to_head(
         "baseline_ban_comfort_denial_rate": round(base_ban_comfort_denials / side_bans_total, 4),
         "draftlens_wasted_fearless_ban_rate": round(dl_wasted_fearless_bans / side_bans_total, 4),
         "baseline_wasted_fearless_ban_rate": round(base_wasted_fearless_bans / side_bans_total, 4),
+        "draftlens_self_choke_ban_rate": round(dl_self_choke_bans / side_bans_total, 4),
+        "baseline_self_choke_ban_rate": round(base_self_choke_bans / side_bans_total, 4),
+        "draftlens_lethal_pinch_bans": dl_lethal_pinch_bans,
+        "baseline_lethal_pinch_bans": base_lethal_pinch_bans,
         "draftlens_valid_comp_rate": round(dl_valid_comps / games_played, 4),
         "baseline_valid_comp_rate": round(base_valid_comps / games_played, 4),
+        "draftlens_game5_valid_comp_rate": round(dl_g5_valid / max(1, g5_games), 4),
+        "baseline_game5_valid_comp_rate": round(base_g5_valid / max(1, g5_games), 4),
         "ban_recommend_p50_ms": round(percentile(ban_sorted, 50), 2),
         "ban_recommend_p95_ms": round(percentile(ban_sorted, 95), 2),
     }
 
 
-def benchmark_scouting(team_ids: List[str]) -> Dict[str, float]:
-    from app.services.scout import generate_scout_report
+def benchmark_scouting(team_ids: List[str]) -> Dict[str, Any]:
+    from app.services.scout import generate_matchup_scout, generate_scout_report
 
     latencies_ms: List[float] = []
     for _ in range(10):
@@ -469,11 +575,25 @@ def benchmark_scouting(team_ids: List[str]) -> Dict[str, float]:
             latencies_ms.append((time.perf_counter() - t0) * 1000.0)
             assert report is not None and report["team_id"] == tid
 
+    matchup_latencies_ms: List[float] = []
+    for a in team_ids:
+        for b in team_ids:
+            if a == b:
+                continue
+            t0 = time.perf_counter()
+            m_report = generate_matchup_scout(a, b, matches_requested=10)
+            matchup_latencies_ms.append((time.perf_counter() - t0) * 1000.0)
+            assert m_report is not None and m_report["team_id"] == a and m_report["opponent_id"] == b
+
     lat_sorted = sorted(latencies_ms)
+    mlat_sorted = sorted(matchup_latencies_ms)
     return {
         "samples": len(lat_sorted),
         "scout_p50_ms": round(percentile(lat_sorted, 50), 2),
         "scout_p95_ms": round(percentile(lat_sorted, 95), 2),
+        "matchup_samples": len(mlat_sorted),
+        "matchup_scout_p50_ms": round(percentile(mlat_sorted, 50), 2),
+        "matchup_scout_p95_ms": round(percentile(mlat_sorted, 95), 2),
     }
 
 
@@ -486,31 +606,41 @@ def main() -> int:
         ordered_pairs = [(a, b) for a in team_ids for b in team_ids if a != b]  # 56 ordered pairs -> 280 BO5 games
 
         strategies = [
-            "random_legal",
-            "global_wr_greedy",
-            "role_aware_wr_greedy",
-            "role_aware_comfort_greedy",
-            "draftlens_heuristic",
+            ("random_legal", True, None),
+            ("global_wr_greedy", True, None),
+            ("role_aware_wr_greedy", True, None),
+            ("role_aware_comfort_greedy", False, None),
+            ("role_aware_comfort_scarcity_greedy", True, None),
+            ("draftlens_heuristic", False, "draftlens_no_guard"),
+            ("draftlens_heuristic", True, "draftlens_heuristic"),
         ]
         results = [
-            run_strategy(s, ordered_pairs, champ_map, matchup_map, team_comforts)
-            for s in strategies
+            run_strategy(s, ordered_pairs, champ_map, matchup_map, team_comforts, scarcity_guard=guard, label_override=lbl)
+            for s, guard, lbl in strategies
         ]
         profile_ablation = [
-            run_strategy("draftlens_heuristic", ordered_pairs, champ_map, matchup_map, team_comforts, profile=p)
+            run_strategy("draftlens_heuristic", ordered_pairs, champ_map, matchup_map, team_comforts, profile=p, scarcity_guard=True)
             for p in ("balanced", "synergy", "counter", "comfort")
         ]
         h2h_wr = run_head_to_head(
             ordered_pairs, champ_map, matchup_map, team_comforts,
-            opponent_baseline="role_aware_wr_greedy", dl_profile="balanced",
+            opponent_baseline="role_aware_wr_greedy", dl_profile="balanced", scarcity_guard=True,
         )
-        h2h_comfort = run_head_to_head(
+        h2h_comfort_unguarded = run_head_to_head(
             ordered_pairs, champ_map, matchup_map, team_comforts,
-            opponent_baseline="role_aware_comfort_greedy", dl_profile="balanced",
+            opponent_baseline="role_aware_comfort_greedy", dl_profile="balanced", scarcity_guard=False,
         )
-        h2h_counter_profile = run_head_to_head(
+        h2h_comfort_guarded = run_head_to_head(
             ordered_pairs, champ_map, matchup_map, team_comforts,
-            opponent_baseline="role_aware_comfort_greedy", dl_profile="counter",
+            opponent_baseline="role_aware_comfort_greedy", dl_profile="balanced", scarcity_guard=True,
+        )
+        h2h_strongest_baseline = run_head_to_head(
+            ordered_pairs, champ_map, matchup_map, team_comforts,
+            opponent_baseline="role_aware_comfort_scarcity_greedy", dl_profile="balanced", scarcity_guard=True,
+        )
+        h2h_counter_strongest = run_head_to_head(
+            ordered_pairs, champ_map, matchup_map, team_comforts,
+            opponent_baseline="role_aware_comfort_scarcity_greedy", dl_profile="counter", scarcity_guard=True,
         )
         scout_bench = benchmark_scouting(team_ids)
 
@@ -527,8 +657,10 @@ def main() -> int:
         "draft_strategies": results,
         "profile_ablation": profile_ablation,
         "head_to_head_vs_role_aware_wr_greedy": h2h_wr,
-        "head_to_head_vs_role_aware_comfort_greedy": h2h_comfort,
-        "head_to_head_counter_profile_vs_comfort_greedy": h2h_counter_profile,
+        "head_to_head_no_guard_vs_comfort_greedy": h2h_comfort_unguarded,
+        "head_to_head_guarded_vs_comfort_greedy": h2h_comfort_guarded,
+        "head_to_head_vs_comfort_scarcity_greedy": h2h_strongest_baseline,
+        "head_to_head_counter_vs_comfort_scarcity_greedy": h2h_counter_strongest,
         "scouting_latency": scout_bench,
     }
 

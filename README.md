@@ -4,33 +4,37 @@ DraftLens is a local, zero-cost macro scouting and Fearless Draft workbench tail
 
 ## Controlled Experiment Headline Results (`python3 experiment.py`)
 
-| Strategy (280 BO5 games / 2,800 picks each) | Valid 5-Role Comp (All / G4–G5) | Mean Ally Synergy | Player Comfort Hit Rate | Mean Player Comfort | Recommend Latency (p50 / p95) | API Cost |
+| Strategy (280 BO5 games / 2,800 picks each) | Valid 5-Role Comp (All / G4–G5 / G5) | Mean Ally Synergy | Player Comfort Hit Rate | Mean Player Comfort | Recommend Latency (p50 / p95) | API Cost |
 |---|---:|---:|---:|---:|---:|---:|
-| `random_legal` (Baseline 1) | 5.54% / 5.80% | 0.0744 | 40.93% | 0.6905 | — | $0.00 |
-| `global_wr_greedy` (Baseline 2: Tier-List) | 7.86% / 1.34% | 0.0767 | 43.46% | 0.6978 | — | $0.00 |
-| `role_aware_wr_greedy` (Baseline 3: Role-Balanced Tier-List) | 83.93% / 59.82% | 0.0759 | 43.43% | 0.6976 | — | $0.00 |
-| `role_aware_comfort_greedy` (Baseline 4: Role + Comfort Greedy) | 83.57% / 58.93% | 0.0748 | **76.11%** | **0.7802** | — | $0.00 |
-| **`draftlens_heuristic` (`balanced`, This Project)** | **85.18% / 62.95%** | **0.1182** (+58.0% vs Baseline 4) | 56.82% | 0.7360 | **2.38 ms / 3.34 ms** | **$0.00** |
+| `random_legal` (Baseline 1) | 5.54% / 5.80% / 7.14% | 0.0744 | 41.46% | 0.6911 | — | $0.00 |
+| `global_wr_greedy` (Baseline 2: Tier-List) | 7.86% / 1.34% / 2.68% | 0.0767 | 40.21% | 0.6887 | — | $0.00 |
+| `role_aware_wr_greedy` (Baseline 3: Role Tier-List) | 83.93% / 59.82% / 22.32% | 0.0759 | 39.64% | 0.6863 | — | $0.00 |
+| `role_aware_comfort_greedy` (Baseline 4: Role + Comfort) | 83.75% / 59.38% / 24.11% | 0.0762 | **76.04%** | **0.7799** | — | $0.00 |
+| `role_aware_comfort_scarcity_greedy` (Baseline 5: + Scarcity Guard) | 85.18% / 62.95% / 30.36% | 0.0766 | 75.82% | 0.7796 | — | $0.00 |
+| `draftlens_no_guard` (Ablation: `scarcity_guard=False`) | 83.75% / 59.38% / 21.43% | **0.1181** | 56.18% | 0.7353 | 2.33 ms / 2.80 ms | $0.00 |
+| **`draftlens_heuristic` (`balanced`, `scarcity_guard=True`, This Project)** | **87.14% / 67.86% / 37.50%** | 0.1165 (+52.1% vs Baseline 5) | 56.36% | 0.7355 | **2.42 ms / 3.97 ms** | **$0.00** |
 
-**Tactical Profile Ablation (same 280 BO5 games)**: Switching `?profile=` shifts the targeted objective measurably — `synergy` raises mean ally synergy from `0.1182` to **`0.1386`** (+82.6% vs `role_aware_wr_greedy`), `comfort` raises comfort hit rate from `56.82%` to **`73.61%`** (mean comfort `0.7749`, while still beating all baselines on synergy at `0.0964`), and `counter` achieves **`85.54%` / `63.84%`** valid 5-role comps (G4–G5).
+**Tactical Profile Ablation (same 280 BO5 games, `scarcity_guard=True`)**: Switching `?profile=` shifts the targeted objective measurably — `synergy` raises mean ally synergy from `0.1165` to **`0.1392`** (+81.7% vs Baseline 5), `comfort` raises comfort hit rate from `56.36%` to **`72.68%`** (mean comfort `0.7735`, synergy `0.0967`), and `counter` keeps `85.71% / 64.29% / 34.82%` valid comps while boosting counter advantage in H2H.
 
 **Side-Balanced Active-Ban + Active-Pick BO5 Head-to-Head (280 games / 1,400 picks & 1,400 bans per side)**:
-- **vs `role_aware_wr_greedy` (`balanced`)**: **`89.64%` vs `84.64%`** valid 5-role comps, **`50.86%`** matchup winrate, **`+0.0483`** counter advantage, **`0.1145` vs `0.0602`** ally synergy (**+90.2%**), **`55.43%` vs `38.43%`** comfort hit rate, **`91.50%` vs `40.57%`** comfort ban denial, and **`0.00%` vs `30.71%`** wasted bans on Fearless-locked champions (Ban rec latency **1.28 ms p50 / 2.52 ms p95**).
-- **vs stronger `role_aware_comfort_greedy` (`balanced` / `counter`)**: **`92.14%` (`93.57%`) vs `85.36%` (`85.71%`)** valid 5-role comps, **`50.60%` (`50.28%`)** matchup winrate, **`+0.0428` (`+0.0542`)** counter advantage, **`0.1215` (`0.0937`) vs `0.0667` (`0.0672`)** ally synergy, **`0.00%` vs `23.86%` (`20.64%`)** wasted Fearless bans. Baseline 4 achieves higher raw comfort hits (`65.00% vs 51.21%`) and `100.00%` raw comfort-pool bans, though `23.86%` of those bans targeted champions already locked by Fearless Draft (and ignoring synergy/counters yields a negative counter delta against DraftLens).
+- **Scarcity-Guard Ablation vs `role_aware_comfort_greedy` (`balanced`)**: Enabling `scarcity_guard` eliminates self-choking bans (**`3.57%` → `0.00%`**), jumps valid 5-role comps from **`88.57%` → `99.29%`**, jumps **Game 5 valid comps from `44.64%` → `96.43%`** (vs `23.21%` baseline), and raises lethal role-pinch bans **`27` → `43`** (vs `1` baseline) — with `0.00%` wasted Fearless bans (vs `21.57%` baseline), `0.1196 vs 0.0684` ally synergy, and `+0.0442` counter advantage (Ban rec latency **2.06 ms p50 / 4.21 ms p95**).
+- **vs `role_aware_wr_greedy` (`balanced`, guarded)**: **`100.00%` vs `85.36%`** valid 5-role comps (**`100.00%` vs `26.79%` in Game 5**), **`42` vs `0`** lethal pinch bans, **`50.55%`** matchup WR, **`+0.0490`** counter advantage, **`0.1175` vs `0.0680`** ally synergy, **`93.29%` vs `28.79%`** comfort ban denial, **`0.00%` vs `31.21%`** wasted Fearless bans, and **`0.00%`** self-choke bans.
+- **vs strongest Fearless-aware `role_aware_comfort_scarcity_greedy` (`balanced` / `counter`)**: **`90.36%` (`92.14%`) vs `86.43%` (`87.50%`)** valid comps (**`51.79%` (`60.71%`) vs `39.29%` in Game 5**), **`38` (`34`) vs `25` (`21`)** lethal pinch bans, **`50.46%` (`50.29%`)** matchup WR, **`+0.0430` (`+0.0528`)** counter advantage, **`0.1180` (`0.0960`) vs `0.0685` (`0.0757`)** ally synergy; both sides achieve **`0.00%`** wasted Fearless and self-choke bans. Baseline 5 still scores higher raw comfort hits (`66.36% vs 47.29%`) and comfort ban denials (`94.00% vs 73.36%`) because it ignores synergy and counters completely.
 
-**Latency & Compliance**: Macro scouting (`GET /api/scout/{team_id}`) measured **1.28 ms p50 / 1.56 ms p95** (80 samples), and **224/224 (100%)** cross-game Fearless Draft duplicate-pick probes per strategy were rejected with HTTP 400.
+**Latency & Compliance**: Single-team scouting (`GET /api/scout/{team_id}`) measured **0.85 ms p50 / 0.91 ms p95** (80 samples); head-to-head matchup prep (`GET /api/scout/matchup`) measured **3.14 ms p50 / 3.22 ms p95** (56 ordered pairs). **224/224 (100%)** cross-game Fearless Draft duplicate-pick probes per strategy were rejected with HTTP 400.
 
-**Method & Honest Disclosure**: All 5 strategies and 4 tactical profiles were evaluated on the exact same 56 ordered `(blue, red)` team-pair BO5 series (all 5 games/series with deterministic `blue/red/blue/red/blue` outcomes so every series enters Game 5 with 40 champions globally locked; identical seeded random bans avoiding locked picks in the main sweep) in an isolated temporary SQLite database (`8` fictional teams, `40` players, `60` champions, `3,540` symmetric matchup pairs). Because 10 bans in Game 5 remove half of the 20 unlocked champions, roles occasionally hit 0 remaining picks across all strategies in Games 4–5 (hence `< 100%` overall valid comp rate in BO5 vs `100%` in Games 1–3). **Scope & Limitations**: Data is locally seeded synthetic sample data (not live Riot/GRID telemetry), and matchup/comfort evaluations use the same seeded tables as the heuristic scorer (measuring multi-objective draft optimization rather than real-world pro match win rates). External API cost is **$0.00**. Re-run anytime with `python3 experiment.py` (writes `experiment_results.json`).
+**Method & Honest Disclosure**: All 6 strategies (plus `draftlens_no_guard` ablation) and 4 tactical profiles were evaluated on the exact same 56 ordered `(blue, red)` team-pair BO5 series (all 5 games/series with deterministic `blue/red/blue/red/blue` outcomes so every series enters Game 5 with 40 champions globally locked; identical seeded random bans avoiding locked picks in the main sweep) in an isolated temporary SQLite database (`8` fictional teams, `40` players, `60` champions, `3,540` symmetric matchup pairs). Because 10 random bans in Game 5 remove half of the 20 unlocked champions, roles can still hit 0 remaining picks mathematically across all strategies in the main sweep (`37.50%` G5 valid comps vs `100.00%` in G1–G3), whereas under active drafting DraftLens reaches `96.43%–100.00%` G5 valid comps against unguarded baselines and `51.79%–60.71%` against the scarcity-guarded baseline. **Scope & Limitations**: Data is locally seeded synthetic sample data (not live Riot/GRID telemetry), and matchup/comfort evaluations use the same seeded tables as the heuristic scorer (measuring multi-objective draft optimization rather than real-world pro match win rates). Note: `generate_players` samples comfort pools without a fixed seed per run, so exact baseline comfort hit rates shift slightly across re-seeds while all strategies within a run share identical tables. External API cost is **$0.00**. Re-run anytime with `python3 experiment.py` (writes `experiment_results.json`).
 
 ---
 
 ## System Highlights
 
 1. **Zero External API Dependency**: Entirely self-contained with a local SQLite database, auto-seeded on cold start with 8 fictional teams, 40 players across 5 standard roles, 60 champions with role assignments and matchup summaries, and 120 historic match records.
-2. **Role-Aware Pick, Opponent-Denial Ban & Tactical Profiles**: Evaluates Pick turns across unfilled allied roles (`TOP/JUG/MID/ADC/SUP`) using adjustable heuristic profiles (`balanced`, `synergy`, `counter`, `comfort`; default `0.35*WR + 0.25*Synergy + 0.25*Counter + 0.15*PlayerComfort`), skips Fearless-locked champions on **both** Pick and Ban turns (`0.00%` wasted bans), returns transparent 4-factor `score_breakdown` contributions, and supports live Blue-vs-Red board analysis (`GET /api/draft/{id}/analysis`) plus turn-level undo (`POST /api/draft/{id}/undo`).
-3. **Strict Global Fearless Draft Enforcement**: Champions picked in earlier games of a series are globally locked from selection in subsequent games, validated directly by backend state transitions (`400 Bad Request`).
-4. **Light Editorial Multi-View Interface**: Light colour scheme with top navigation across five views (Overview / Teams / Scouting / Draft / History) and collapsible mobile navigation (`<= 768px`), header series selector & game indicator, team style radar modal & recent 5 matches, HTML5 Canvas gold difference curves, objective timelines, series history strip, and JSON export for both scouting reports and draft histories.
-5. **GRID Data Ready**: Pre-configured status endpoint (`GET /api/grid/status`) honestly reporting `mode: "sample-data"` and `grid_connected: false`.
+2. **Role-Aware Pick, Opponent-Denial Ban, Fearless Scarcity Guard & Tactical Profiles**: Evaluates Pick turns across unfilled allied roles (`TOP/JUG/MID/ADC/SUP`) with adjustable profiles (`balanced`, `synergy`, `counter`, `comfort`), skips Fearless-locked champions on **both** Pick and Ban turns (`0.00%` wasted bans), guards Ban turns against self-choking open allied roles (`0.00%` self-choke bans), prioritizes lethal role-pinch Bans & `remaining == 1` Pick rescues, returns transparent 4-factor `score_breakdown` contributions, and supports live Blue-vs-Red board analysis (`GET /api/draft/{id}/analysis`) plus turn-level undo (`POST /api/draft/{id}/undo`).
+3. **Pre-Match Head-to-Head Scouting Prep (`GET /api/scout/matchup`)**: Side-by-side comparison of our team vs opponent with direct H2H history (perspective-inverted), macro deltas (`gold@15`, vision, dragon/herald/baron, FB%), timing-window clash narrative, 5-role comfort/contested matrix, Top 3 pre-series target ban blueprint, JSON export, and one-click handoff into the Draft simulator.
+4. **Strict Global Fearless Draft Enforcement**: Champions picked in earlier games of a series are globally locked from selection in subsequent games, validated directly by backend state transitions (`400 Bad Request`).
+5. **Light Editorial Multi-View Interface**: Light colour scheme with top navigation across five views (Overview / Teams / Scouting [Single + H2H] / Draft / History) and collapsible mobile navigation (`<= 768px`), header series selector & game indicator, team style radar modal & recent 5 matches, HTML5 Canvas gold difference curves, objective timelines, compact archive replay rows, and JSON export.
+6. **GRID Data Ready**: Pre-configured status endpoint (`GET /api/grid/status`) honestly reporting `mode: "sample-data"` and `grid_connected: false`.
 
 ---
 
@@ -76,10 +80,12 @@ curl -s "http://127.0.0.1:8000/api/teams?style=early-aggression"
 curl -s "http://127.0.0.1:8000/api/champions?role=MID"
 ```
 
-### 3. Generate & Export Macro Scouting Report
+### 3. Generate & Export Macro Scouting Report (Single Team or H2H Matchup Prep)
 ```bash
 curl -s "http://127.0.0.1:8000/api/scout/t01?matches=5"
 curl -s "http://127.0.0.1:8000/api/scout/t01/export?matches=5" -o scout-t01.json
+curl -s "http://127.0.0.1:8000/api/scout/matchup?team_id=t01&opponent_id=t02&matches=10"
+curl -s "http://127.0.0.1:8000/api/scout/matchup/export?team_id=t01&opponent_id=t02&matches=10" -o matchup-t01-vs-t02.json
 ```
 
 ### 4. Create Fearless Draft Session (BO3) & Run Draft
@@ -116,4 +122,4 @@ Run full automated tests:
 ```bash
 python3 -m unittest discover -s tests -p "test_*.py" -v
 ```
-All 32 unit tests verify seed integrity, matrix symmetry, API contracts (including champion matchup summaries, role-slot Pick recommendations, opponent-denial Ban recommendations excluding Fearless-locked picks, tactical `?profile=` weights & score breakdowns, turn undo, live Blue-vs-Red draft analysis, honest `objective_timeline_is_estimated` flagging, and scout/draft JSON exports), 400 rejection on Fearless Draft duplicate picks, zero-emoji UI asset coverage, and `run.json` startup schema. See [COVERAGE.md](COVERAGE.md) and [JUDGES.md](JUDGES.md) for full details.
+All 35 unit tests verify seed integrity, matrix symmetry, API contracts (including champion matchup summaries, H2H matchup scouting perspective inversion & 0-meeting fallback, role-slot Pick recommendations, Fearless self-choke ban guard, lethal role-pinch ban targeting, scarce-role pick protection, tactical `?profile=` weights & score breakdowns, turn undo, live Blue-vs-Red draft analysis, honest `objective_timeline_is_estimated` flagging, and scout/matchup/draft JSON exports), 400 rejection on Fearless Draft duplicate picks, zero-emoji UI asset coverage, and `run.json` startup schema. See [COVERAGE.md](COVERAGE.md) and [JUDGES.md](JUDGES.md) for full details.
