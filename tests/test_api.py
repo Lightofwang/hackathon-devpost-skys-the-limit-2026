@@ -667,6 +667,117 @@ class TestDraftLensAPI(unittest.TestCase):
         self.assertEqual(len(data["fearless_pool"]), 5)
         self.assertEqual(sum(row["available"] for row in data["fearless_pool"]), 48)
 
+    def test_fearless_self_choke_guard_pinch_and_scarcity_pick(self):
+        """Verify self-choke ban guard, lethal role-pinch ban targeting, and scarce-role pick protection."""
+        import json
+        from app.db import get_connection
+
+        # Case A: Both sides open TOP with only 2 TOP remaining (c011, c012).
+        # Ban turn must guard TOP so neither side chokes its own unfilled TOP slot.
+        draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO5",
+        }).json()["id"]
+
+        locked_tops = [f"c{i:03d}" for i in range(1, 11)]  # c001..c010 locked
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE drafts SET series_picked_champions = ? WHERE id = ?",
+                    (json.dumps(locked_tops), draft_id),
+                )
+        finally:
+            conn.close()
+
+        guarded = self.client.post(f"/api/draft/{draft_id}/recommend?profile=balanced").json()
+        self.assertTrue(guarded["scarcity_guard"])
+        self.assertEqual(guarded["self_choke_guarded_count"], 2)
+        for rec in guarded["recommendations"]:
+            self.assertNotEqual(rec["role"], "TOP", "Ban guard must avoid self-choking open TOP slot")
+
+        # Disable guard explicitly to prove ablation switch works
+        unguarded = self.client.post(
+            f"/api/draft/{draft_id}/recommend?role=TOP&scarcity_guard=false"
+        ).json()
+        self.assertFalse(unguarded["scarcity_guard"])
+        self.assertEqual(unguarded["self_choke_guarded_count"], 0)
+        self.assertTrue(all(r["role"] == "TOP" for r in unguarded["recommendations"]))
+
+        # Case B: Only 1 TOP left (c012); Blue still needs TOP on Turn 6 Pick -> Top 1 scarcity_priority
+        locked_11_tops = [f"c{i:03d}" for i in range(1, 12)]  # leaves only c012 in TOP
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE drafts SET series_picked_champions = ? WHERE id = ?",
+                    (json.dumps(locked_11_tops), draft_id),
+                )
+        finally:
+            conn.close()
+
+        # Execute 6 non-TOP bans (c013..c018 are JUG)
+        for i in range(6):
+            turn = DRAFT_TURNS[i]
+            res = self.client.post(f"/api/draft/{draft_id}/ban", json={
+                "champion_id": f"c{13+i:03d}",
+                "side": turn["side"],
+            })
+            self.assertEqual(res.status_code, 200)
+
+        pick_rec = self.client.post(f"/api/draft/{draft_id}/recommend?profile=balanced").json()
+        self.assertEqual(pick_rec["action"], "pick")
+        top1 = pick_rec["recommendations"][0]
+        self.assertEqual(top1["champion_id"], "c012")
+        self.assertTrue(top1["scarcity_priority"])
+        self.assertTrue(any("紧急保底" in rs for rs in top1["reasons"]))
+        # Exact 4-factor breakdown still sums to score
+        bd = top1["score_breakdown"]
+        reconstructed = sum(bd[k]["contribution"] for k in ("winrate", "synergy", "counter", "comfort"))
+        self.assertAlmostEqual(reconstructed, top1["score"], places=3)
+
+        # Case C: Lethal pinch ban — Blue picks c011 (TOP), Red has NOT picked TOP, only c012 remains
+        pinch_draft_id = self.client.post("/api/draft", json={
+            "blue_team_id": "t01",
+            "red_team_id": "t02",
+            "series_type": "BO5",
+        }).json()["id"]
+        conn = get_connection()
+        try:
+            with conn:
+                conn.execute(
+                    "UPDATE drafts SET series_picked_champions = ? WHERE id = ?",
+                    (json.dumps(locked_tops), pinch_draft_id),
+                )
+        finally:
+            conn.close()
+        for i in range(6):
+            turn = DRAFT_TURNS[i]
+            self.client.post(f"/api/draft/{pinch_draft_id}/ban", json={"champion_id": f"c{13+i:03d}", "side": turn["side"]})
+        # Picks 6..11 (Phase 1): Blue picks c011(TOP), c025(MID), c037(ADC); Red picks c019(JUG), c026(MID), c038(ADC)
+        phase1 = [
+            (6, "blue", "c011"),
+            (7, "red", "c019"),
+            (8, "red", "c026"),
+            (9, "blue", "c025"),
+            (10, "blue", "c037"),
+            (11, "red", "c038"),
+        ]
+        for _, side, cid in phase1:
+            res = self.client.post(f"/api/draft/{pinch_draft_id}/pick", json={"champion_id": cid, "side": side})
+            self.assertEqual(res.status_code, 200)
+        # Turn 12 is Red Ban (Red lacks TOP, Blue already has TOP, c012 is last TOP -> Red self-choke guards c012!)
+        red_ban = self.client.post(f"/api/draft/{pinch_draft_id}/recommend").json()
+        self.assertNotEqual(red_ban["recommendations"][0]["champion_id"], "c012")
+        self.client.post(f"/api/draft/{pinch_draft_id}/ban", json={"champion_id": red_ban["recommendations"][0]["champion_id"], "side": "red"})
+        # Turn 13 is Blue Ban (Blue HAS TOP, Red LACKS TOP, only c012 left -> lethal pinch!)
+        blue_pinch = self.client.post(f"/api/draft/{pinch_draft_id}/recommend").json()
+        self.assertEqual(blue_pinch["pinch_target_roles"], ["TOP"])
+        self.assertEqual(blue_pinch["recommendations"][0]["champion_id"], "c012")
+        self.assertTrue(blue_pinch["recommendations"][0]["pinch_target"])
+        self.assertTrue(any("绝杀封锁" in rs for rs in blue_pinch["recommendations"][0]["reasons"]))
+
     # -------------------------------------------------------------
     # 5. Static Assets & Runtime Contract
     # -------------------------------------------------------------

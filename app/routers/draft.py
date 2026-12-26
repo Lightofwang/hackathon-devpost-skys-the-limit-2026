@@ -118,8 +118,9 @@ def api_recommend(
     draft_id: str,
     role: Optional[str] = Query(None),
     profile: Optional[str] = Query(None, description="Strategy profile: balanced, synergy, counter, comfort"),
+    scarcity_guard: bool = Query(True, description="Enable Fearless self-choke ban guard, lethal pinch bans, and scarce-role pick priority"),
 ):
-    return get_recommendations(draft_id, role_filter=role, profile=profile)
+    return get_recommendations(draft_id, role_filter=role, profile=profile, scarcity_guard=scarcity_guard)
 
 
 @router.post("/draft/{draft_id}/next-game")

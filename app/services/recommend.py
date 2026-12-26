@@ -80,6 +80,19 @@ def _load_relevant_matchups(cur, board_cids: List[str]) -> Dict[Tuple[str, str],
     return {(ma[0], ma[1]): (ma[2], ma[3], ma[4]) for ma in cur.fetchall()}
 
 
+def _is_self_choke_ban(
+    role: str,
+    allied_open_roles: List[str],
+    enemy_open_roles: List[str],
+    role_remaining_counts: Dict[str, int],
+) -> bool:
+    """Return True if banning a champion in `role` risks starving our own unfilled role."""
+    if role not in allied_open_roles:
+        return False
+    slots_needed = 1 + (1 if role in enemy_open_roles else 0)
+    return (role_remaining_counts.get(role, 0) - 1) < slots_needed
+
+
 def _score_pick_candidate(
     champ: Dict[str, Any],
     allied_picks: List[Dict[str, Any]],
@@ -90,6 +103,7 @@ def _score_pick_candidate(
     allied_comforts_by_role: Dict[Tuple[str, str], Tuple[float, str]],
     role_remaining_counts: Dict[str, int],
     is_open_role: bool,
+    is_scarcity_priority: bool = False,
     weights: Tuple[float, float, float, float] = (0.35, 0.25, 0.25, 0.15),
 ) -> Dict[str, Any]:
     cid = champ["id"]
@@ -144,8 +158,10 @@ def _score_pick_candidate(
 
     reasons: List[str] = []
     role_zh = ROLE_LABELS_ZH.get(role, role)
-    if is_open_role:
-        rem = role_remaining_counts.get(role, 0)
+    rem = role_remaining_counts.get(role, 0)
+    if is_scarcity_priority:
+        reasons.append(f"紧急保底：{role_zh}仅剩 {rem} 位可用英雄，避免位置真空")
+    elif is_open_role:
         if rem <= 3:
             reasons.append(f"补齐{role_zh}空缺 (全局BP仅剩 {rem} 位可用)")
         else:
@@ -172,6 +188,8 @@ def _score_pick_candidate(
         "champion_name": champ["name"],
         "role": role,
         "score": total_score,
+        "scarcity_priority": is_scarcity_priority,
+        "pinch_target": False,
         "score_breakdown": {
             "mode": "pick",
             "winrate": {"raw": round(norm_wr, 4), "weight": w1, "contribution": round(norm_wr * w1, 4)},
@@ -192,6 +210,8 @@ def _score_ban_candidate(
     enemy_owners: Dict[str, str],
     enemy_comforts_by_role: Dict[Tuple[str, str], Tuple[float, str]],
     is_enemy_open_role: bool,
+    is_pinch_target: bool = False,
+    role_remaining_counts: Optional[Dict[str, int]] = None,
     weights: Tuple[float, float, float, float] = (0.25, 0.20, 0.25, 0.30),
 ) -> Dict[str, Any]:
     """Score how valuable it is to BAN this champion to deny the opponent."""
@@ -250,10 +270,16 @@ def _score_ban_candidate(
     )
 
     reasons: List[str] = []
-    if has_enemy_comfort:
+    if is_pinch_target:
+        reasons.append(f"全局BP绝杀封锁：封锁对手最后一位{role_zh}")
+    elif has_enemy_comfort:
         reasons.append(f"封锁对手{owner}绝活 (熟练度 {int(round(enemy_comfort * 100))}%)")
     elif is_enemy_open_role:
-        reasons.append(f"压缩对手{role_zh}未选位置池")
+        rem = (role_remaining_counts or {}).get(role, 0)
+        if rem and rem <= 2:
+            reasons.append(f"全局BP压制：对手{role_zh}仅剩 {rem} 位可用")
+        else:
+            reasons.append(f"压缩对手{role_zh}未选位置池")
 
     if threat_reasons:
         threat_reasons.sort(key=lambda item: item[0], reverse=True)
@@ -269,6 +295,8 @@ def _score_ban_candidate(
         "champion_name": champ["name"],
         "role": role,
         "score": total_score,
+        "scarcity_priority": False,
+        "pinch_target": is_pinch_target,
         "score_breakdown": {
             "mode": "ban",
             "meta_threat": {"raw": round(meta_threat, 4), "weight": bw1, "contribution": round(meta_threat * bw1, 4)},
@@ -284,6 +312,7 @@ def get_recommendations(
     draft_id: str,
     role_filter: Optional[str] = None,
     profile: Optional[str] = None,
+    scarcity_guard: bool = True,
 ) -> Dict[str, Any]:
     profile_key, profile_cfg = _resolve_profile(profile)
     conn = get_connection()
@@ -350,7 +379,8 @@ def get_recommendations(
         # Apply explicit role filter if requested, otherwise enforce open-role targeting when available
         target_roles = allied_open_roles if current_action == "pick" else enemy_open_roles
         role_filter_applied = False
-        if role_filter and role_filter.upper() in STANDARD_ROLES:
+        explicit_role = bool(role_filter and role_filter.upper() in STANDARD_ROLES)
+        if explicit_role:
             requested = role_filter.upper()
             role_matched = [c for c in legal_candidates if c["role"] == requested]
             candidate_champs = role_matched if role_matched else legal_candidates
@@ -364,6 +394,38 @@ def get_recommendations(
                 candidate_champs = legal_candidates
         else:
             candidate_champs = legal_candidates
+
+        # Fearless Self-Choke Ban Guard: never recommend banning out our own remaining unfilled role
+        # unless every legal candidate would self-choke.
+        self_choke_guarded_count = 0
+        if current_action == "ban" and scarcity_guard:
+            safe_candidates = [
+                c for c in candidate_champs
+                if not _is_self_choke_ban(c["role"], allied_open_roles, enemy_open_roles, role_remaining_counts)
+            ]
+            if safe_candidates:
+                self_choke_guarded_count = len(candidate_champs) - len(safe_candidates)
+                candidate_champs = safe_candidates
+            elif not explicit_role:
+                all_safe_legal = [
+                    c for c in legal_candidates
+                    if not _is_self_choke_ban(c["role"], allied_open_roles, enemy_open_roles, role_remaining_counts)
+                ]
+                if all_safe_legal:
+                    self_choke_guarded_count = len(candidate_champs)
+                    candidate_champs = all_safe_legal
+                    role_filter_applied = False
+
+        # Identify critical scarce roles on Pick turns (only 1 champion left for our open role)
+        # and lethal pinch-ban roles on Ban turns (we filled role, enemy hasn't, only 1 champion left).
+        critical_pick_roles = {
+            r for r in allied_open_roles if role_remaining_counts.get(r, 0) == 1
+        } if (current_action == "pick" and scarcity_guard and not explicit_role) else set()
+        pinch_target_roles = [
+            r for r in enemy_open_roles
+            if r not in allied_open_roles and role_remaining_counts.get(r, 0) == 1
+        ] if (current_action == "ban" and scarcity_guard and not explicit_role) else []
+        pinch_role_set = set(pinch_target_roles)
 
         board_cids = [c["champion_id"] for c in allied_picks] + [c["champion_id"] for c in enemy_picks]
         matchup_map = _load_relevant_matchups(cur, board_cids)
@@ -383,6 +445,7 @@ def get_recommendations(
                         allied_comforts_by_role=allied_by_role,
                         role_remaining_counts=role_remaining_counts,
                         is_open_role=(c["role"] in allied_open_roles),
+                        is_scarcity_priority=(c["role"] in critical_pick_roles),
                         weights=active_weights,
                     )
                 )
@@ -397,11 +460,23 @@ def get_recommendations(
                         enemy_owners=enemy_owners,
                         enemy_comforts_by_role=enemy_by_role,
                         is_enemy_open_role=(c["role"] in enemy_open_roles),
+                        is_pinch_target=(c["role"] in pinch_role_set),
+                        role_remaining_counts=role_remaining_counts,
                         weights=active_weights,
                     )
                 )
 
-        scored_candidates.sort(key=lambda x: (-x["score"], x["champion_id"]))
+        if scarcity_guard and not explicit_role:
+            scored_candidates.sort(
+                key=lambda x: (
+                    -int(x.get("scarcity_priority", False)),
+                    -int(x.get("pinch_target", False)),
+                    -x["score"],
+                    x["champion_id"],
+                )
+            )
+        else:
+            scored_candidates.sort(key=lambda x: (-x["score"], x["champion_id"]))
         top3 = scored_candidates[:3]
         scarcity_alert_roles = [r for r in target_roles if role_remaining_counts.get(r, 0) <= 3]
 
@@ -413,10 +488,13 @@ def get_recommendations(
             "profile": profile_key,
             "profile_label": profile_cfg["label_zh"],
             "weights": list(active_weights),
+            "scarcity_guard": scarcity_guard,
             "target_roles": target_roles,
             "role_filter_applied": role_filter_applied,
             "excluded_fearless_count": excluded_fearless_count,
+            "self_choke_guarded_count": self_choke_guarded_count,
             "scarcity_alert_roles": scarcity_alert_roles,
+            "pinch_target_roles": pinch_target_roles,
             "recommendations": top3,
         }
     finally:
